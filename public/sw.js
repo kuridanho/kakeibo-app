@@ -4,7 +4,7 @@
 // 数字は控えから出さない。API の GET はネットワーク優先で、つながらないときだけ前に読んだ控えを返す。
 // 控えを先に描いて後から描き直すのは画面(app.js)側で行う。
 // Cloudflare Access の認証が切れたら、控えを返さずに 401 を返し、画面がログインし直す。
-const CACHE = "kakeibo-v18";
+const CACHE = "kakeibo-v19";
 const API_CACHE = "kakeibo-api-v1";
 const KEEP = new Set([CACHE, API_CACHE]);
 const SHELL = ["/", "/app.js", "/app.css", "/manifest.webmanifest", "/icon.svg", "/icon-180.png"];
