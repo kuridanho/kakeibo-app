@@ -71,7 +71,7 @@ export async function loanPayment(db: D1Database, a: Loan, month: string): Promi
  */
 export async function payoffQuote(db: D1Database, a: Pick<Account, "id" | "annual_rate">, date: string) {
   const last = await db.prepare(`SELECT MAX(e.date) AS d FROM lines l JOIN entries e ON e.id = l.entry_id
-    WHERE l.account_id = ? AND l.amount > 0 AND e.date <= ?`).bind(a.id, date).first<{ d: string | null }>();
+    WHERE l.account_id = ? AND l.amount >= 0 AND e.kind != 'opening' AND e.date <= ?`).bind(a.id, date).first<{ d: string | null }>();
   const first = await db.prepare(`SELECT MIN(e.date) AS d FROM lines l JOIN entries e ON e.id = l.entry_id
     WHERE l.account_id = ? AND l.amount < 0`).bind(a.id).first<{ d: string | null }>();
   const from = last?.d ? addDays(last.d, 1) : first?.d ? addDays(first.d, 1) : date;

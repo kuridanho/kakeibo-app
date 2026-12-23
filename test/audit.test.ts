@@ -90,6 +90,9 @@ describe("全額利息の返済", () => {
     const r = await api("GET", `/api/accounts/${loan}/interest`);
     expect(r.paid_total).toBe(1200);
     await expect(api("POST", "/api/entries", { kind: "transfer", date: "2031-02-02", amount: 100, interest: 101, from_account_id: bank, to_account_id: loan })).rejects.toThrow();
+    // 返済日のない借入の利息は、全額利息の返済の翌日から数え直す
+    const q = await api("GET", `/api/accounts/${loan}/payoff?date=2031-03-01`);
+    expect(q.from).toBe("2031-02-02");
   });
 });
 

@@ -680,7 +680,8 @@ async function entryForm(existing, opts = {}) {
 
   let kind = existing?.kind ?? src?.kind ?? opts.kind ?? "expense";
   const lines = existing?.lines ?? [];
-  const pos = lines.find((l) => l.amount > 0 && l.type !== "expense" && l.type !== "income") ?? lines.find((l) => l.amount > 0);
+  // 全額利息の返済では借入の行が0円なので、0円の行も振替先として拾う
+  const pos = lines.find((l) => l.amount >= 0 && l.type !== "expense" && l.type !== "income") ?? lines.find((l) => l.amount > 0);
   const neg = lines.find((l) => l.amount < 0);
   // 品目ごとに分けた支出や、利息を分けた返済もあるので、金額は払った側の額にする
   const expenseLines = lines.filter((l) => l.type === "expense");
@@ -1682,7 +1683,8 @@ async function summary(params) {
   const expenses = s.categories.filter((c) => c.type === "expense").sort((a, b) => b.amount - a.amount);
   const incomes = s.categories.filter((c) => c.type === "income");
   const max = Math.max(1, ...expenses.map((c) => c.amount));
-  const changedTotal = s.report ? s.expense - s.report.expense : 0;
+  // 下の行と同じく収支への影響で出す。支出が増えれば −、収入が増えれば +
+  const changedTotal = s.report ? (s.income - s.expense) - (s.report.income - s.report.expense) : 0;
   const positive = expenses.reduce((t, c) => t + Math.max(0, c.amount), 0) || 1;
   const share = (n) => Math.round(Math.max(0, n) / positive * 100);
   // 行を押すと、その月のそのカテゴリの取引の一覧へ進む
@@ -1705,7 +1707,7 @@ async function summary(params) {
         h("div", { class: "stat" }, h("span", { class: "stat-label" }, "収入"), h("span", { class: "stat-value inc" }, plus(s.income))),
         h("div", { class: "stat" }, h("span", { class: "stat-label" }, "収支"), h("span", { class: `stat-value${s.income - s.expense < 0 ? " neg" : ""}` }, plus(s.income - s.expense))))),
     s.report && (s.changes.length || changedTotal) ? h("details", { class: "banner" },
-      h("summary", {}, changedTotal ? `まとめ作成後に支出が${changedTotal > 0 ? "+" : ""}${yen(changedTotal)}変動しました` : "まとめ作成後に取引の変更があります"),
+      h("summary", {}, changedTotal ? `まとめ作成後に収支が${plus(changedTotal)}円変動しました` : "まとめ作成後に取引の変更があります"),
       h("table", { class: "table" }, s.changes.map((c) => h("tr", {}, h("td", {}, c.summary),
         // 収支への影響として出す。支出が増えれば −、収入が増えれば +
         h("td", {}, plus(-Object.values(c.delta).reduce((x, y) => x + y, 0)))))),
