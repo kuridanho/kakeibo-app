@@ -596,7 +596,7 @@ body.keypad-open .sheet-panel { padding-bottom: calc(320px + env(safe-area-inset
 }
 .stats .stat + .stat { border-left: 0.5px solid var(--separator); }
 .stat-label { display: flex; align-items: center; gap: 4px; font-size: 13px; font-weight: 600; color: var(--secondary); white-space: nowrap; }
-.stat-value { font-family: var(--rounded); font-size: 19px; font-weight: 700; letter-spacing: -0.01em; white-space: nowrap; }
+.stat-value { font-family: var(--rounded); font-size: clamp(15px, 4.4vw, 19px); font-weight: 700; letter-spacing: -0.01em; white-space: nowrap; }
 /* 開ける項には下向きの印を付け、開いている間は面を水色に染める */
 .stat[aria-expanded] .stat-label::after {
   content: ""; width: 5px; height: 5px; margin: -2px 0 0 2px;

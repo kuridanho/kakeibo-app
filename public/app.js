@@ -1256,8 +1256,22 @@ async function recoveryCard(e) {
 
 /** 明細の店名は全角英数や半角カナのまま届くので、表示のときだけ揃える(記録は変えない) */
 const shownName = (s) => (s ? s.normalize("NFKC") : s);
-/** 「三井住友ゴールド 引き落とし」のような題を、空白の位置でだけ折り返す */
-const phrase = (s) => (s && s.includes(" ") ? s.split(" ").flatMap((t, i) => [i ? " " : "", h("span", { class: "ph" }, t)]) : s);
+/** 口座名や「三井住友ゴールド 引き落とし」のような題を、語の切れ目でだけ折り返す。
+ *  Safari は word-break: auto-phrase に対応していないので、Intl.Segmenter で語に分ける。1字の語は次の語につなげる */
+const segmenter = typeof Intl.Segmenter === "function" ? new Intl.Segmenter("ja", { granularity: "word" }) : null;
+const phrase = (s) => {
+  if (!s || !segmenter) return s;
+  return s.split(" ").flatMap((t, i) => {
+    const words = [];
+    let carry = "";
+    for (const { segment } of segmenter.segment(t)) {
+      carry += segment;
+      if ([...carry].length > 1) { words.push(carry); carry = ""; }
+    }
+    if (carry) words.length ? (words[words.length - 1] += carry) : words.push(carry);
+    return [i ? " " : "", ...words.flatMap((w, j) => [j ? h("wbr") : "", h("span", { class: "ph" }, w)])];
+  });
+};
 
 function describeEntry(e) {
   const pos = e.lines.filter((l) => l.amount > 0);
@@ -1828,7 +1842,7 @@ const assetGroups = (b) => [
 
 const assetCell = (a) => cell({ href: `#/account/${a.id}` },
   badge(a.kind),
-  h("span", { class: "grow" }, a.name),
+  h("span", { class: "grow" }, phrase(a.name)),
   a.check_overdue ? h("span", { class: "pill" }, "残高照合") : null,
   h("span", { class: "value" }, num(a.balance)));
 
@@ -1989,11 +2003,13 @@ async function accountView(id) {
   const paying = installments.filter((x) => x.card_id === a.id && !x.done);
   const name = (cid) => list.find((x) => x.id === cid)?.name ?? "";
   const row = (label, value) => cell({}, h("span", { class: "grow" }, label), h("span", { class: "value" }, value));
-  const recent = entries.filter((e) => e.kind !== "opening");
+  // 締め日に計上する分割払いの回など、今日より先の日付の記録は履歴と分けて出す
+  const recent = entries.filter((e) => e.kind !== "opening" && e.date <= today());
+  const upcoming = entries.filter((e) => e.kind !== "opening" && e.date > today()).sort((x, y) => x.date.localeCompare(y.date));
   const short = b.shortfalls.find((x) => x.account_id === a.id);
   // 設定は編集から開く別の画面に分け、ここには残高、棚卸し、取引だけを置く
   return [
-    h("div", { class: "navrow" }, h("h1", {}, a.name), h("div", {}, h("a", { class: "text", href: `#/account/${a.id}/edit` }, "編集"))),
+    h("div", { class: "navrow" }, h("h1", {}, phrase(a.name)), h("div", {}, h("a", { class: "text", href: `#/account/${a.id}/edit` }, "編集"))),
     h("div", { class: "card" }, h("div", { class: "row" },
       h("span", {}, a.kind === "card" ? "未払い額" : a.kind === "loan" ? "借入残高" : a.kind === "bnpl" ? "支払いの残り" : "残高"), h("span", { class: "title1" }, yenBig(bal)))),
     dues.length ? [h("span", { class: "section-head" }, "引き落とし"), group(
@@ -2012,6 +2028,8 @@ async function accountView(id) {
     paying.length ? [h("span", { class: "section-head" }, "分割払い"), group(paying.map((x) => installmentCell(x, name, false)))] : null,
     CHECKABLE.includes(a.kind) || a.kind === "investment" ? checkForm(a, bal, history) : null,
     a.kind === "investment" ? h("p", { class: "footnote", style: "margin:0;padding:0 4px" }, "売買は「振替」で、銀行口座との資金移動として記録してください。") : null,
+    upcoming.length ? [...Map.groupBy(upcoming, (e) => e.date)].map(([d, es]) => [
+      h("span", { class: "section-head" }, `${dayLabel(d)}に計上予定`), group(es.map(entryCell))]) : null,
     recent.length ? [...Map.groupBy(recent, (e) => e.date)].map(([d, es]) => [
       h("span", { class: "section-head" }, dayLabel(d)), group(es.map(entryCell))]) : null,
   ];
