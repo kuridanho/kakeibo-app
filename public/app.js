@@ -142,7 +142,7 @@ const live = (list) => list.filter((a) => !a.archived);
 const byType = (list, ...types) => live(list).filter((a) => types.includes(a.type));
 const KIND_LABEL = {
   cash: "現金", bank: "銀行口座", emoney: "電子マネー", savings: "定期預金・貯蓄", investment: "投資",
-  receivable: "貸付金", card: "クレジットカード", loan: "借入",
+  receivable: "貸付金", card: "クレジットカード", bnpl: "後払い", loan: "借入",
 };
 
 function options(list, selected, blank) {
@@ -153,7 +153,7 @@ function options(list, selected, blank) {
 }
 
 // 資産、カード、借入は別のまとまりとして並べる。カードの未払いと借りているお金を一緒にしない
-const SIDES = [["資産", (a) => a.type === "asset"], ["カード", (a) => a.kind === "card"], ["借入", (a) => a.kind === "loan"]];
+const SIDES = [["資産", (a) => a.type === "asset"], ["カード", (a) => a.kind === "card"], ["後払い", (a) => a.kind === "bnpl"], ["借入", (a) => a.kind === "loan"]];
 
 /** 資産、カード、借入を見出し付きで分けた選択肢 */
 function sideOptions(list, selected, blank) {
@@ -387,7 +387,7 @@ const BADGE = {
   "交通": ["train", "#0A84FF"], "光熱費": ["bolt", "#F2B300"], "通信": ["phone", "#5E5CE6"], "サブスク": ["repeat", "#BF5AF2"],
   "趣味・娯楽": ["music", "#FF375F"], "美容": ["sparkle", "#FF6FAE"], "投資": ["chart", "#00C7BE"], "その他": ["dots", "#8E8E93"],
   "使途不明": ["question", "#636366"], "利息・手数料": ["percent", "#FF453A"], "給与": ["yen", "#1E9FDB"], "その他の収入": ["plus", "#1E9FDB"],
-  cash: ["wallet", "#30D158"], bank: ["bank", "#0A84FF"], emoney: ["phone", "#FF9F0A"], card: ["card", "#5E5CE6"], loan: ["percent", "#FF453A"],
+  cash: ["wallet", "#30D158"], bank: ["bank", "#0A84FF"], emoney: ["phone", "#FF9F0A"], card: ["card", "#5E5CE6"], bnpl: ["card", "#FF9F0A"], loan: ["percent", "#FF453A"],
   transfer: ["arrows", "#8E8E93"],
 };
 const BADGE_COLORS = ["#FF9F0A", "#30D158", "#0A84FF", "#BF5AF2", "#FF375F", "#00C7BE", "#5E5CE6", "#AC8E68"];
@@ -491,7 +491,7 @@ async function home() {
   };
 
   // 実質残高の比べ図。上に手元資金、下に負債(カードの未払いと借入)を同じ尺度の棒で並べ、長さの差で足りるかを見せる
-  const owed = b.card_unpaid + b.loan_due;
+  const owed = b.card_unpaid + (b.bnpl_due ?? 0) + b.loan_due;
   const liquid = b.liquid_total ?? b.available_cash + owed;
   // 実質残高は、手元資金からカードの未払いと借入を引いた額。図は付けず、引き算の行だけを並べる
   const net = b.available_cash;
@@ -507,7 +507,8 @@ async function home() {
     wfRow("手元資金", num(liquid), step("wf-liquid", 0, liquid)),
     wfRow("カードの未払い", minus(b.card_unpaid), step("wf-card", liquid, afterCard),
       b.card_dues.map((x) => dueRow(x.name, x.date, x.date ? null : x.billing_month ? `${Number(x.billing_month.slice(5))}月請求` : "請求月未定", x.amount, `#/account/${x.account_id}`))),
-    b.loan_due ? wfRow("借入の残高", minus(b.loan_due), step("wf-loan", afterCard, net), b.loan_dues.map((x) => dueRow(x.name, x.date, null, x.amount))) : null,
+    b.bnpl_due ? wfRow("後払いの残高", minus(b.bnpl_due), null, b.loan_dues.filter((x) => x.kind === "bnpl").map((x) => dueRow(x.name, x.date, null, x.amount, `#/account/${x.account_id}`))) : null,
+    b.loan_due ? wfRow("借入の残高", minus(b.loan_due), null, b.loan_dues.filter((x) => x.kind !== "bnpl").map((x) => dueRow(x.name, x.date, null, x.amount, `#/account/${x.account_id}`))) : null,
     wfRow(h("b", {}, "実質残高"), h("b", {}, num(net)), step(net < 0 ? "wf-net neg" : "wf-net", 0, net), null, net < 0 ? "neg" : ""));
 
   const groupSum = (as) => as.reduce((s, a) => s + a.balance, 0);
@@ -828,7 +829,7 @@ async function entryForm(existing, opts = {}) {
       const input = form.elements.interest;
       if (!input) return;
       const to = list.find((a) => a.id === Number(form.elements.to_account_id.value));
-      const loan = to?.kind === "loan";
+      const loan = to?.kind === "loan" || to?.kind === "bnpl";
       input.closest("label").hidden = !loan;
       if (!loan) input.value = "";
       showPayoff();
@@ -839,7 +840,7 @@ async function entryForm(existing, opts = {}) {
       quote = null;
       const to = list.find((a) => a.id === Number(form.elements.to_account_id?.value));
       const date = form.elements.date.value;
-      if (to?.kind !== "loan" || to.payment_day || !date) return;
+      if ((to?.kind !== "loan" && to?.kind !== "bnpl") || to.payment_day || !date) return;
       try {
         const q = await api("GET", `/api/accounts/${to.id}/payoff?date=${date}`);
         if (form.elements.to_account_id.value !== String(to.id) || form.elements.date.value !== date) return;
@@ -1821,6 +1822,7 @@ const assetGroups = (b) => [
   ["手元資金", b.accounts.filter((a) => a.type === "asset" && a.liquid)],
   ["その他の資産", b.accounts.filter((a) => a.type === "asset" && !a.liquid)],
   ["カード", b.accounts.filter((a) => a.kind === "card").map((a) => ({ ...a, balance: cardOwed(b, a) }))],
+  ["後払い", b.accounts.filter((a) => a.kind === "bnpl")],
   ["借入", b.accounts.filter((a) => a.kind === "loan")],
 ].filter(([, as]) => as.length);
 
@@ -1870,6 +1872,7 @@ async function accountsView(params) {
     h("div", { class: "group" },
       cell({}, h("span", { class: "grow" }, "資産"), h("span", { class: "value" }, num(b.assets))),
       cell({}, h("span", { class: "grow" }, "カードの未払い"), h("span", { class: "value" }, num(b.card_unpaid))),
+      b.bnpl_due ? cell({}, h("span", { class: "grow" }, "後払い"), h("span", { class: "value" }, num(b.bnpl_due))) : null,
       cell({}, h("span", { class: "grow" }, "借入"), h("span", { class: "value" }, num(sum(b.accounts.filter((a) => a.kind === "loan"))))),
       cell({}, h("b", { class: "grow" }, "純資産"), h("b", {}, num(b.net_assets)))),
     h("span", { class: "section-head" }, "記録と設定"),
@@ -1898,18 +1901,20 @@ function kindFields(kind, a, banks, wallets = []) {
     toggle("明細CSVを取り込む", h("input", { type: "checkbox", name: "statement_import", checked: a ? !!a.statement_import : true })),
   ];
   // 年率があれば、前の締め日(なければ前月末)までの日割りの利息を返済額に含めて記録する
-  if (kind === "loan") return [n("payment_day", "返済日", a?.payment_day), payFrom, prepay,
-    field("毎月の返済額", moneyInput({ name: "payment_amount", "data-num": "", value: a?.payment_amount, placeholder: "0" })),
+  // 後払いは借入と同じ項目で、呼び方だけを支払いにする
+  const pay = kind === "bnpl" ? "支払" : "返済";
+  if (kind === "loan" || kind === "bnpl") return [n("payment_day", `${pay}日`, a?.payment_day), payFrom, prepay,
+    field(`毎月の${pay}額`, moneyInput({ name: "payment_amount", "data-num": "", value: a?.payment_amount, placeholder: "0" })),
     field("年率（%）", h("input", { name: "annual_rate", inputmode: "decimal", value: a?.annual_rate ?? "", placeholder: "なし" })),
     n("closing_day", "利息の締め日", a?.closing_day, "月末"),
-    field("初回返済日", h("input", { name: "first_payment_date", type: "date", value: a?.first_payment_date ?? "" })),
-    field("返済期限", h("input", { name: "due_date", type: "date", value: a?.due_date ?? "" }))];
+    field(`初回${pay}日`, h("input", { name: "first_payment_date", type: "date", value: a?.first_payment_date ?? "" })),
+    field(`${pay}期限`, h("input", { name: "due_date", type: "date", value: a?.due_date ?? "" }))];
   if (CHECKABLE.includes(kind)) return [n("check_interval_days", "残高照合の間隔", a?.check_interval_days, "日数")];
   return [];
 }
 
 function toggles(kind, a) {
-  const isAsset = !["card", "loan"].includes(kind);
+  const isAsset = !["card", "loan", "bnpl"].includes(kind);
   const defPay = ["cash", "bank", "emoney", "card"].includes(kind);
   return [
     isAsset ? toggle("手元資金に含める", h("input", { type: "checkbox", name: "liquid", checked: a ? !!a.liquid : ["cash", "bank", "emoney"].includes(kind) })) : null,
@@ -1919,9 +1924,9 @@ function toggles(kind, a) {
 
 function normalize(d, kind) {
   for (const k of ["liquid", "pay_method", "statement_import"]) if (k in d) d[k] = d[k] ? 1 : 0;
-  if (kind === "card" || kind === "loan") d.prepay_account_id ??= null;
+  if (kind === "card" || kind === "loan" || kind === "bnpl") d.prepay_account_id ??= null;
   // 借入の年率と締め日は空にしたら消す
-  if (kind === "loan") {
+  if (kind === "loan" || kind === "bnpl") {
     d.annual_rate = d.annual_rate ? Number(String(d.annual_rate).replace("%", "")) : null;
     d.closing_day ??= null;
     d.first_payment_date ||= null;
@@ -1938,7 +1943,7 @@ async function newAccountView() {
   const extra = h("div", { class: "group" });
   const kindSel = h("select", { name: "kind" }, Object.entries(KIND_LABEL).map(([k, v]) => h("option", { value: k }, v)));
   // 今の残高は開始残高として今日の日付で入れる。借入なら借りている額
-  const balanceLabel = () => kind === "loan" ? "借入残高" : kind === "card" ? "現在の未払い額" : "現在の残高";
+  const balanceLabel = () => kind === "loan" ? "借入残高" : kind === "bnpl" ? "支払いの残り" : kind === "card" ? "現在の未払い額" : "現在の残高";
   const balance = moneyInput({ name: "opening", "data-num": "", placeholder: "0" });
   // 新しく借りたなら、借りた日に入れた先へ振替で入れる。なしなら前からの借入として開始残高にする
   const intoSel = h("select", { name: "into", "data-num": "" }, options(byType(list, "asset").filter((a) => a.liquid), null, "なし（既存の借入）"));
@@ -1955,7 +1960,7 @@ async function newAccountView() {
   form.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const { opening, into, borrowed_on: on, ...d } = normalize(formData(form), kind);
-    d.type = ["card", "loan"].includes(kind) ? "liability" : "asset";
+    d.type = ["card", "loan", "bnpl"].includes(kind) ? "liability" : "asset";
     try {
       const a = await api("POST", "/api/accounts", d);
       if (opening && kind === "loan" && into) {
@@ -1974,7 +1979,7 @@ async function accountView(id) {
   const a = list.find((x) => x.id === Number(id));
   if (!a) throw new Error("見つかりません");
   const [b, history, entries, interest, installments] = await Promise.all([api("GET", "/api/balances"), api("GET", `/api/balance-checks?account_id=${id}`),
-    api("GET", `/api/entries?account_id=${id}&limit=30`), a.kind === "loan" ? api("GET", `/api/accounts/${id}/interest`) : null,
+    api("GET", `/api/entries?account_id=${id}&limit=30`), a.kind === "loan" || a.kind === "bnpl" ? api("GET", `/api/accounts/${id}/interest`) : null,
     a.kind === "card" ? api("GET", "/api/installments") : []]);
   const raw = b.accounts.find((x) => x.id === a.id);
   const bal = a.kind === "card" && raw ? cardOwed(b, raw) : raw?.balance ?? 0;
@@ -1990,17 +1995,20 @@ async function accountView(id) {
   return [
     h("div", { class: "navrow" }, h("h1", {}, a.name), h("div", {}, h("a", { class: "text", href: `#/account/${a.id}/edit` }, "編集"))),
     h("div", { class: "card" }, h("div", { class: "row" },
-      h("span", {}, a.kind === "card" ? "未払い額" : a.kind === "loan" ? "借入残高" : "残高"), h("span", { class: "title1" }, yenBig(bal)))),
+      h("span", {}, a.kind === "card" ? "未払い額" : a.kind === "loan" ? "借入残高" : a.kind === "bnpl" ? "支払いの残り" : "残高"), h("span", { class: "title1" }, yenBig(bal)))),
     dues.length ? [h("span", { class: "section-head" }, "引き落とし"), group(
       dues.slice(0, 2).map((x) => row(x.date ? dayLabel(x.date) : x.billing_month ? `${monthTitle(x.billing_month)}請求` : "請求月未定", num(x.amount))),
       // 3回目以降は分割払いの回が月ごとに続くだけなので、1行に合算する
       dues.length > 2 ? row(`${dues[2].billing_month ? `${monthTitle(dues[2].billing_month)}請求` : "その後"}以降（${dues.length - 2}回）`, num(dues.slice(2).reduce((s, x) => s + x.amount, 0))) : null)] : null,
     short ? shortfallDetail(short) : null,
-    interest ? loanInterest(interest) : null,
+    interest ? loanInterest(interest, a.kind === "bnpl" ? "支払い" : "返済") : null,
     a.kind === "loan" ? group(
       a.due_date ? row("返済期限", dayLabel(a.due_date)) : null,
       cell({ href: `#/new?kind=transfer&from=${a.id}` }, h("span", { class: "grow" }, "借入を記録")),
       cell({ href: `#/new?kind=transfer&to=${a.id}` }, h("span", { class: "grow" }, "返済を記録"))) : null,
+    a.kind === "bnpl" ? group(
+      a.due_date ? row("支払期限", dayLabel(a.due_date)) : null,
+      cell({ href: `#/new?kind=transfer&to=${a.id}` }, h("span", { class: "grow" }, "支払いを記録"))) : null,
     paying.length ? [h("span", { class: "section-head" }, "分割払い"), group(paying.map((x) => installmentCell(x, name, false)))] : null,
     CHECKABLE.includes(a.kind) || a.kind === "investment" ? checkForm(a, bal, history) : null,
     a.kind === "investment" ? h("p", { class: "footnote", style: "margin:0;padding:0 4px" }, "売買は「振替」で、銀行口座との資金移動として記録してください。") : null,
@@ -2024,18 +2032,18 @@ function shortfallDetail(x) {
 }
 
 // 借入の次の返済と、その内訳、たまっている利息
-function loanInterest(r) {
+function loanInterest(r, pay = "返済") {
   const md = (d) => `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`;
   const row = (label, value) => cell({}, h("span", { class: "grow" }, label), h("span", { class: "value" }, value));
   return [
     r.next ? group(
-      row(`次回返済（${md(r.next.date)}）`, num(r.next.amount)),
+      row(`次回${pay}（${md(r.next.date)}）`, num(r.next.amount)),
       row("元金", num(r.next.amount - r.next.interest)),
       row("利息", num(r.next.interest))) : null,
     group(
       r.annual_rate ? row("年率", `${r.annual_rate}%`) : null,
       r.annual_rate ? row(`発生中の利息（${md(r.accrued.from)}〜）`, num(r.accrued.amount)) : null,
-      row("累計支払利息", num(r.paid_total))),
+      r.annual_rate || r.paid_total ? row("累計支払利息", num(r.paid_total)) : null),
   ];
 }
 
@@ -2086,7 +2094,7 @@ function accountSettings(a, list) {
   const banks = byType(list, "asset").filter((x) => x.kind === "bank" || x.id === a.payment_account_id);
   const wallets = byType(list, "asset").filter((x) => x.kind === "emoney" || x.id === a.prepay_account_id);
   // 借入は借りた額をここで直せる。開始残高として入れ、日付は前に入れた日のまま
-  const loan = a.kind === "loan";
+  const loan = a.kind === "loan" || a.kind === "bnpl";
   const borrowed = loan ? moneyInput({ name: "borrowed", "data-num": "", placeholder: "0" }) : null;
   let openedOn = null;
   if (loan) api("GET", `/api/entries?account_id=${a.id}&limit=1000`).then((es) => {
@@ -2097,7 +2105,7 @@ function accountSettings(a, list) {
     borrowed.value = num(Math.abs(o.lines.find((l) => l.account_id === a.id).amount));
   }).catch(() => {});
   const form = h("form", { id: "account-form" },
-    group(field("名前", h("input", { name: "name", value: a.name })), loan ? field("借入額", borrowed) : null,
+    group(field("名前", h("input", { name: "name", value: a.name })), loan ? field(a.kind === "bnpl" ? "利用額" : "借入額", borrowed) : null,
       kindFields(a.kind, a, banks, wallets), toggles(a.kind, a)),
     group(h("button", { type: "button", class: "cell danger", onclick: async () => {
       const hide = !a.archived;

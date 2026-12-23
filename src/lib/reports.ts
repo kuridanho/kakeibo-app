@@ -63,6 +63,9 @@ export async function balances(db: D1Database, today = todayJST()) {
   // 借入も、次の返済額ではなく残高全体を差し引く
   const loans = accounts.filter((a) => a.kind === "loan");
   const loanDue = loans.reduce((s, a) => s + Math.max(a.balance, 0), 0);
+  // 後払い(Paidy やカードの定額払い)は、買い物の代金の残り。計算は借入と同じで、表示と合計を分ける
+  const bnpls = accounts.filter((a) => a.kind === "bnpl");
+  const bnplDue = bnpls.reduce((s, a) => s + Math.max(a.balance, 0), 0);
   const nonLiquid = accounts.filter((a) => a.type === "asset" && !a.liquid);
 
   // ホームで内訳を開いたときに出す、カードの請求月ごとの未払いと、借入ごとの次回の返済
@@ -82,8 +85,8 @@ export async function balances(db: D1Database, today = todayJST()) {
   const pastDueBills = cardDues.filter((d) => d.date && d.date < today && d.amount > 0
     && !paid.has(`payment:${d.account_id}:${d.billing_month}`));
   // 借入ごとの残高と、次に返す日(返済日がなければ返済期限)
-  const loanDues: { account_id: number; name: string; date: string | null; amount: number }[] = [];
-  for (const a of loans) {
+  const loanDues: { account_id: number; kind: string; name: string; date: string | null; amount: number }[] = [];
+  for (const a of [...loans, ...bnpls]) {
     const amount = Math.max(a.balance, 0);
     if (amount <= 0) continue;
     let date: string | null = null;
@@ -93,7 +96,7 @@ export async function balances(db: D1Database, today = todayJST()) {
       if (await db.prepare("SELECT 1 FROM entries WHERE auto_key = ?").bind(`payment:${a.id}:${m}`).first()) continue;
       date = d;
     }
-    loanDues.push({ account_id: a.id, name: a.name, date: date ?? a.due_date ?? null, amount });
+    loanDues.push({ account_id: a.id, kind: a.kind, name: a.name, date: date ?? a.due_date ?? null, amount });
   }
 
   // 引き落とし口座の残高が、近いうちに落ちる額に足りるか。先の請求まで含めると毎日警告が出るので、
@@ -102,7 +105,7 @@ export async function balances(db: D1Database, today = todayJST()) {
   const until = addDays(today, SHORTFALL_DAYS);
   const month = monthOf(today);
   for (const x of accounts) {
-    if ((x.kind !== "card" && x.kind !== "loan") || !x.payment_day || !x.payment_account_id) continue;
+    if ((x.kind !== "card" && x.kind !== "loan" && x.kind !== "bnpl") || !x.payment_day || !x.payment_account_id) continue;
     for (const m of [addMonths(month, -1), month, addMonths(month, 1)]) {
       const date = nextBankDay(dayInMonth(m, x.payment_day));
       if (date < today || date > until || beforeFirstPayment(x, m)) continue;
@@ -135,19 +138,20 @@ export async function balances(db: D1Database, today = todayJST()) {
     liquid_total: liquidTotal,
     card_unpaid: cardUnpaid,
     loan_due: loanDue,
+    bnpl_due: bnplDue,
     card_dues: cardDues,
     past_due_bills: pastDueBills,
     loan_dues: loanDues,
-    available_cash: liquidTotal - cardUnpaid - loanDue,
+    available_cash: liquidTotal - cardUnpaid - bnplDue - loanDue,
     non_liquid_total: nonLiquid.reduce((s, a) => s + a.balance, 0),
     assets,
     liabilities,
     net_worth: assets - liabilities,
     // 画面に出す純資産。帳簿の net_worth に、まだ記録していない分割の残りの回も負債として足す
-    net_assets: assets - cardUnpaid - loanDue,
+    net_assets: assets - cardUnpaid - bnplDue - loanDue,
     shortfalls,
     // 返済期限の1週間前から、借りている額が残る借入を知らせる
-    loan_reminders: loans.filter((a) => a.due_date && a.balance > 0 && diffDays(a.due_date, today) <= SHORTFALL_DAYS)
+    loan_reminders: [...loans, ...bnpls].filter((a) => a.due_date && a.balance > 0 && diffDays(a.due_date, today) <= SHORTFALL_DAYS)
       .map((a) => ({ id: a.id, name: a.name, due_date: a.due_date!, balance: a.balance, days_left: diffDays(a.due_date!, today) })),
     overdue_checks: accounts.filter((a) => a.check_overdue).map((a) => ({ id: a.id, name: a.name, last_checked: a.last_checked })),
   };
@@ -344,7 +348,7 @@ export async function splitPayment(db: D1Database, a: Pick<Account, "payment_acc
 export async function recordDuePayments(db: D1Database, today = todayJST()) {
   const month = monthOf(today);
   const { results } = await db
-    .prepare(`SELECT * FROM accounts WHERE kind IN ('card', 'loan') AND archived = 0
+    .prepare(`SELECT * FROM accounts WHERE kind IN ('card', 'loan', 'bnpl') AND archived = 0
       AND payment_day IS NOT NULL AND payment_account_id IS NOT NULL`)
     .all<Account>();
   const created: number[] = [];
@@ -370,7 +374,7 @@ export async function recordDuePayments(db: D1Database, today = todayJST()) {
     created.push(await createEntry(db, {
       date: due,
       kind: a.kind === "card" ? "card_payment" : "transfer",
-      payee: `${a.name} ${a.kind === "card" ? "引き落とし" : "返済"}`,
+      payee: `${a.name} ${a.kind === "card" ? "引き落とし" : a.kind === "bnpl" ? "支払い" : "返済"}`,
       source: "auto",
       billing_month: a.kind === "card" ? month : null,
       auto_key: autoKey,

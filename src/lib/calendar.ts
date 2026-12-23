@@ -42,7 +42,7 @@ export async function calendarMonth(db: D1Database, month: string, today = today
 
   const planned: Planned[] = [];
   const { results: payers } = await db
-    .prepare(`SELECT * FROM accounts WHERE kind IN ('card', 'loan') AND archived = 0 AND payment_day IS NOT NULL`)
+    .prepare(`SELECT * FROM accounts WHERE kind IN ('card', 'loan', 'bnpl') AND archived = 0 AND payment_day IS NOT NULL`)
     .all<Account>();
   // 締め日と引き落とし日のあるカードで払う予定は、引き落としのほうに並べる
   const billed = new Set(payers.filter((a) => a.kind === "card" && a.closing_day).map((a) => a.id));
@@ -73,7 +73,7 @@ export async function calendarMonth(db: D1Database, month: string, today = today
       if (amount > 0) planned.push({ date, label: `${a.name} 引き落とし`, amount, kind: "payment", href: `#/account/${a.id}/edit`, ...(pending ? { pending } : {}) });
       for (const u of usage) planned.push({ date, label: u.label, amount: u.amount, kind: "card", via: a.name, planned_id: u.planned_id, href: u.href });
     } else if (a.payment_amount) {
-      planned.push({ date, label: `${a.name} 返済`, amount: a.payment_amount, kind: "payment", href: `#/account/${a.id}/edit` });
+      planned.push({ date, label: `${a.name} ${a.kind === "bnpl" ? "支払い" : "返済"}`, amount: a.payment_amount, kind: "payment", href: `#/account/${a.id}/edit` });
     }
   }
   // 来月使える額と同じく、回収していない立て替えは来月の初めに戻る見込みとして出す

@@ -89,7 +89,7 @@ const int = (v: unknown, what: string): number => {
 
 const ACCOUNT_KINDS: Record<string, string[]> = {
   asset: ["cash", "bank", "emoney", "savings", "investment", "receivable"],
-  liability: ["card", "loan"],
+  liability: ["card", "loan", "bnpl"],
   income: ["category"],
   expense: ["category"],
 };
@@ -158,14 +158,14 @@ app.get("/api/accounts/:id/due", async (c) => {
 
 app.get("/api/accounts/:id/interest", async (c) => {
   const a = await getAccount(c.env.DB, int(c.req.param("id"), "id"));
-  if (a.kind !== "loan") throw new LedgerError("借入ではありません");
+  if (a.kind !== "loan" && a.kind !== "bnpl") throw new LedgerError("借入ではありません");
   return c.json(await loanOverview(c.env.DB, a));
 });
 
 // 返済日を決めない借入を、その日に返すときの利息と全額
 app.get("/api/accounts/:id/payoff", async (c) => {
   const a = await getAccount(c.env.DB, int(c.req.param("id"), "id"));
-  if (a.kind !== "loan") throw new LedgerError("借入ではありません");
+  if (a.kind !== "loan" && a.kind !== "bnpl") throw new LedgerError("借入ではありません");
   const date = c.req.query("date") ?? todayJST();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new LedgerError("日付が正しくありません");
   return c.json(await payoffQuote(c.env.DB, a, date));
@@ -918,7 +918,7 @@ app.post("/api/balance-checks", async (c) => {
   const diff = actual - book;
   let adjustmentId: number | null = null;
   if (body.adjust && diff !== 0) {
-    const counterKey = a.kind === "investment" ? null : a.kind === "loan" ? "interest" : "unknown";
+    const counterKey = a.kind === "investment" ? null : a.kind === "loan" || a.kind === "bnpl" ? "interest" : "unknown";
     const counter = counterKey
       ? await db.prepare("SELECT * FROM accounts WHERE seed_key = ?").bind(counterKey).first<Account>()
       : await db.prepare("SELECT * FROM accounts WHERE kind = 'valuation'").first<Account>();

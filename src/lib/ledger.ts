@@ -254,7 +254,7 @@ export async function buildSimple(db: D1Database, input: SimpleInput, opts: { ca
     if (paidWith.id === to.id) throw new LedgerError("振替元と振替先が同じです");
     const interest = input.interest ?? 0;
     if (!Number.isInteger(interest) || interest < 0) throw new LedgerError("利息は円単位で入力してください");
-    if (interest > 0 && to.kind !== "loan") throw new LedgerError("利息を分けられるのは借入の返済だけです");
+    if (interest > 0 && to.kind !== "loan" && to.kind !== "bnpl") throw new LedgerError("利息を分けられるのは借入の返済だけです");
     if (interest >= input.amount && interest > 0) throw new LedgerError("利息は返済額より少なくしてください");
     lines = [{ account_id: to.id, amount: input.amount - interest }, { account_id: paidWith.id, amount: -input.amount }];
     if (interest > 0) {

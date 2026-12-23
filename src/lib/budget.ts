@@ -92,7 +92,7 @@ async function pendingItems(db: D1Database, month: string, liquidIds: Set<number
   const plannedFrom = month === monthOf(today) ? "0000-00-00" : `${month}-01`;
   const [{ results: recurring }, { results: payers }, { results: planned }] = await Promise.all([
     db.prepare("SELECT * FROM recurring WHERE active = 1").all<Recurring>(),
-    db.prepare(`SELECT * FROM accounts WHERE kind IN ('card', 'loan') AND archived = 0
+    db.prepare(`SELECT * FROM accounts WHERE kind IN ('card', 'loan', 'bnpl') AND archived = 0
       AND payment_day IS NOT NULL AND payment_account_id IS NOT NULL`).all<Account>(),
     db.prepare("SELECT * FROM planned WHERE entry_id IS NULL AND date BETWEEN ? AND ?")
       .bind(plannedFrom, `${month}-31`).all<Planned>(),
@@ -142,7 +142,7 @@ async function pendingItems(db: D1Database, month: string, liquidIds: Set<number
     if (cashDelta === 0) return null;
     return {
       date: due,
-      label: `${a.name} ${a.kind === "card" ? "引き落とし" : "返済"}`,
+      label: `${a.name} ${a.kind === "card" ? "引き落とし" : a.kind === "bnpl" ? "支払い" : "返済"}`,
       amount,
       cash_delta: cashDelta,
       kind: "payment",
