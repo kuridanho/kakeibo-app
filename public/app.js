@@ -1261,7 +1261,8 @@ const shownName = (s) => (s ? s.normalize("NFKC") : s);
 const segmenter = typeof Intl.Segmenter === "function" ? new Intl.Segmenter("ja", { granularity: "word" }) : null;
 const phrase = (s) => {
   if (!s || !segmenter) return s;
-  return s.split(" ").flatMap((t, i) => {
+  // 1つの span にまとめる。親が縦並びの flex でも、語ごとの行に分かれないようにする
+  return h("span", {}, s.split(" ").flatMap((t, i) => {
     const words = [];
     let carry = "";
     for (const { segment } of segmenter.segment(t)) {
@@ -1270,7 +1271,7 @@ const phrase = (s) => {
     }
     if (carry) words.length ? (words[words.length - 1] += carry) : words.push(carry);
     return [i ? " " : "", ...words.flatMap((w, j) => [j ? h("wbr") : "", h("span", { class: "ph" }, w)])];
-  });
+  }));
 };
 
 function describeEntry(e) {
