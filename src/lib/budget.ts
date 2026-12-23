@@ -3,7 +3,7 @@
 
 import type { Account, Env } from "../types";
 import { addDays, addMonths, dayInMonth, monthOf, nextBankDay, todayJST } from "./dates";
-import { beforeFirstPayment } from "./interest";
+import { beforeFirstPayment, loanPayment } from "./interest";
 import { pendingPayments } from "./installments";
 import { balanceOf, buildSimple, kindLabel, resolveAccount } from "./ledger";
 import { cardDueAhead, getSetting, splitPayment } from "./reports";
@@ -133,7 +133,8 @@ async function pendingItems(db: D1Database, month: string, liquidIds: Set<number
 
   const fromPayments = Promise.all(paymentDue.filter((x) => !done.has(x.key)).map(async ({ a, billMonth, due }): Promise<BudgetItem | null> => {
     const ahead = a.kind === "card" ? await cardDueAhead(db, a, billMonth) : null;
-    const amount = ahead ? ahead.amount : Math.min(a.payment_amount ?? 0, Math.max(await balanceOf(db, a, today), 0));
+    // 借入は自動の返済と同じ額。年率があれば利息を含め、借りた月の分は翌月から返す
+    const amount = ahead ? ahead.amount : (await loanPayment(db, a, billMonth)).amount;
     if (amount <= 0) return null;
     owe(a.id, -amount);
     // 先に引く口座(メルペイ残高など)の今の残高で足りる分は、そちらから出る

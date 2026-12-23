@@ -86,6 +86,8 @@ export async function loanOverview(db: D1Database, a: Loan & Pick<Account, "kind
   const recorded = await db.prepare("SELECT 1 FROM entries WHERE auto_key = ?").bind(`payment:${a.id}:${month}`).first();
   let dueMonth = recorded || !a.payment_day ? addMonths(month, 1) : month;
   if (beforeFirstPayment(a, dueMonth)) dueMonth = monthOf(a.first_payment_date!);
+  // 今月の返済日が過ぎたのに記録がない(残高がなく返済しなかったなど)ときは、次の月の返済を出す
+  if (a.payment_day && nextBankDay(dayInMonth(dueMonth, a.payment_day)) < today) dueMonth = addMonths(dueMonth, 1);
   const next = a.payment_day ? { month: dueMonth, date: nextBankDay(dayInMonth(dueMonth, a.payment_day)), ...(await loanPayment(db, a, dueMonth)) } : null;
   // 返済日のない借入は、前の返済からの利息
   if (!a.payment_day) {

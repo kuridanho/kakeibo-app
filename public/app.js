@@ -507,7 +507,7 @@ async function home() {
     wfRow("手元資金", num(liquid), step("wf-liquid", 0, liquid)),
     wfRow("カードの未払い", minus(b.card_unpaid), step("wf-card", liquid, afterCard),
       b.card_dues.map((x) => dueRow(x.name, x.date, x.date ? null : x.billing_month ? `${Number(x.billing_month.slice(5))}月請求` : "請求月未定", x.amount, `#/account/${x.account_id}`))),
-    b.loan_due ? wfRow("借入の残高", minus(b.loan_due), step("wf-loan", afterCard, net), b.loan_dues.map((x) => dueRow(x.name, x.date, null, x.amount))) : null,
+    b.loan_due ? wfRow("借入の残高", minus(b.loan_due), step("wf-loan", afterCard, net), b.loan_dues.map((x) => dueRow(x.name, x.date, null, x.amount, `#/account/${x.account_id}`))) : null,
     wfRow(h("b", {}, "実質残高"), h("b", {}, num(net)), step(net < 0 ? "wf-net neg" : "wf-net", 0, net), null, net < 0 ? "neg" : ""));
 
   const groupSum = (as) => as.reduce((s, a) => s + a.balance, 0);
@@ -1095,7 +1095,8 @@ async function editEntry(id) {
 
 // ---- 分割払い ----
 
-const COUNT_OPTIONS = (selected) => Array.from({ length: 35 }, (_, i) => i + 2)
+// 明細から取り込んだ37回以上の分割も、その回数のまま選べるようにする
+const COUNT_OPTIONS = (selected) => Array.from({ length: Math.max(36, selected ?? 0) - 1 }, (_, i) => i + 2)
   .map((n) => h("option", { value: n, selected: n === selected }, `${n}回`));
 
 /** 二重に記録した取引を1件にまとめる。明細から取り込んだほうを残す */
@@ -1640,7 +1641,7 @@ async function calendarView(params) {
       (byDay.get(d) ?? []).map(entryCell),
       (plannedBy.get(d) ?? []).map((p) => cell({ href: planHref(p) },
         h("div", { class: "grow" }, h("span", {}, phrase(p.label)), h("span", { class: "detail" }, p.kind === "card" ? `${p.via}の引き落とし分` : ["予定", pendingNote(p)].filter(Boolean).join("・"))),
-        h("span", { class: "amount muted" }, p.kind === "income" ? plus(p.amount) : minus(p.amount))))),
+        h("span", { class: "amount muted" }, p.kind === "income" ? plus(p.amount) : p.kind === "transfer" ? num(p.amount) : minus(p.amount))))),
   ])];
 
   // 日を選んでいなければ、今月は当日(なければその前で一番近い日)の位置で開く
@@ -1706,7 +1707,8 @@ async function summary(params) {
     s.report && (s.changes.length || changedTotal) ? h("details", { class: "banner" },
       h("summary", {}, changedTotal ? `まとめ作成後に支出が${changedTotal > 0 ? "+" : ""}${yen(changedTotal)}変動しました` : "まとめ作成後に取引の変更があります"),
       h("table", { class: "table" }, s.changes.map((c) => h("tr", {}, h("td", {}, c.summary),
-        h("td", {}, plus(Object.values(c.delta).reduce((x, y) => x + y, 0)))))),
+        // 収支への影響として出す。支出が増えれば −、収入が増えれば +
+        h("td", {}, plus(-Object.values(c.delta).reduce((x, y) => x + y, 0)))))),
       h("button", { class: "plain wide", style: "margin:8px 0 12px", onclick: makeReport }, "まとめを更新する")) : null,
     h("h2", { class: "block-head" }, "カテゴリ別"),
     // 上の1本の帯で支出の割合を、下の行で額と割合を出す
@@ -1747,11 +1749,11 @@ async function yearView(params, from) {
       h("span", { class: "hero" }, yenBig(-y.months.reduce((s, m) => s + m.expense, 0))),
       h("div", { class: "stats two" },
         h("div", { class: "stat" }, h("span", { class: "stat-label" }, "収入"), h("span", { class: "stat-value inc" }, plus(y.months.reduce((s, m) => s + m.income, 0)))),
-        h("div", { class: "stat" }, h("span", { class: "stat-label" }, "収支"), h("span", { class: "stat-value" }, plus(y.months.reduce((s, m) => s + m.income - m.expense, 0)))))),
+        h("div", { class: "stat" }, h("span", { class: "stat-label" }, "収支"), h("span", { class: `stat-value${y.months.reduce((s, m) => s + m.income - m.expense, 0) < 0 ? " neg" : ""}` }, plus(y.months.reduce((s, m) => s + m.income - m.expense, 0)))))),
     h("h2", { class: "block-head" }, "月別の支出"),
     h("div", { class: "card" }, h("div", { class: "bars" }, y.months.map((m) => [
       h("a", { href: `#/summary?month=${m.month}` }, `${Number(m.month.slice(5))}月`),
-      h("div", { class: "bar" }, h("div", { style: `width:${(m.expense / max) * 100}%` })),
+      h("div", { class: "bar" }, h("div", { style: `width:${Math.max(0, m.expense / max) * 100}%` })),
       h("span", { style: "text-align:right" }, minus(m.expense)),
     ]))),
     cats.length ? [h("h2", { class: "block-head" }, "カテゴリ別"), h("div", { class: "group" },
@@ -1909,7 +1911,11 @@ function toggles(kind, a) {
   ];
 }
 
-function normalize(d, kind) {
+// 空欄にしたら消す項目。formData は空欄を送らないので、画面にある欄だけ null にする
+const CLEARABLE = ["closing_day", "payment_day", "payment_account_id", "prepay_account_id", "payment_amount", "check_interval_days", "statement_card_name"];
+
+function normalize(d, kind, form) {
+  if (form) for (const k of CLEARABLE) if (form.elements[k] && !(k in d)) d[k] = null;
   for (const k of ["liquid", "pay_method", "statement_import"]) if (k in d) d[k] = d[k] ? 1 : 0;
   if (kind === "card" || kind === "loan") d.prepay_account_id ??= null;
   // 借入の年率と締め日は空にしたら消す
@@ -2049,7 +2055,10 @@ function checkForm(a, bal, history) {
   form.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const d = formData(form);
-    const diff = d.actual - bal;
+    // 帳簿の残高は、入力した日の終わりの額と比べる。先の日付の記録は含めない
+    let book = bal;
+    try { book = (await api("GET", `/api/accounts/${a.id}/balance?date=${d.date ?? today()}`)).balance; } catch (e) { toast(e.message); return; }
+    const diff = d.actual - book;
     // 差がなければ、そのまま確かめた日だけ残す
     if (diff === 0 || investment) {
       if (await save(d, true)) { toast(diff === 0 ? "差額はありませんでした" : "評価額を更新しました"); goBack("#/accounts"); }
@@ -2076,10 +2085,12 @@ function accountSettings(a, list) {
   const loan = a.kind === "loan";
   const borrowed = loan ? moneyInput({ name: "borrowed", "data-num": "", placeholder: "0" }) : null;
   let openedOn = null;
-  if (loan) api("GET", `/api/entries?account_id=${a.id}&limit=1000`).then((es) => {
-    const o = es.find((e) => e.kind === "opening");
+  // 借入額を読み込めたときだけ保存する。読み込む前や失敗したときに保存して、開始残高を消さないように
+  let openingReady = false;
+  if (loan) Promise.all([api("GET", `/api/entries?account_id=${a.id}&kind=opening&limit=1`), api("GET", `/api/entries?account_id=${a.id}&limit=1`)]).then(([[o], es]) => {
     // 振替で借りた借入は、借りた額を記録のほうで直す
-    if (!o) { if (es.length) borrowed.closest("label").hidden = true; return; }
+    if (!o) { if (es.length) borrowed.closest("label").hidden = true; else openingReady = true; return; }
+    openingReady = true;
     openedOn = o.date;
     borrowed.value = num(Math.abs(o.lines.find((l) => l.account_id === a.id).amount));
   }).catch(() => {});
@@ -2096,12 +2107,12 @@ function accountSettings(a, list) {
     } }, a.archived ? "表示に戻す" : "非表示にする")));
   form.addEventListener("submit", async (ev) => {
     ev.preventDefault();
-    const { borrowed: amount, ...d } = normalize(formData(form), a.kind);
+    const { borrowed: amount, ...d } = normalize(formData(form), a.kind, form);
     accountsCache = null;
     toast("保存しました");
     saveAhead(async () => {
       await api("PATCH", `/api/accounts/${a.id}`, d);
-      if (loan) await api("POST", "/api/opening", { date: openedOn ?? today(), balances: [{ account_id: a.id, amount: amount ?? 0 }] });
+      if (loan && openingReady) await api("POST", "/api/opening", { date: openedOn ?? today(), balances: [{ account_id: a.id, amount: amount ?? 0 }] });
     }, () => goBack("#/accounts"));
   });
   return form;
@@ -2110,13 +2121,16 @@ function accountSettings(a, list) {
 async function openingView() {
   const list = await accounts(true);
   const targets = byType(list, "asset", "liability");
-  const existing = await api("GET", "/api/entries?limit=1000");
-  const opening = new Map(existing.filter((e) => e.kind === "opening").map((e) => {
+  const existing = await api("GET", "/api/entries?kind=opening&limit=1000");
+  // 負の開始残高(残高がマイナスの口座、過払いの借入など)は符号のまま出す
+  const opening = new Map(existing.map((e) => {
     const l = e.lines.find((x) => x.type !== "equity");
-    return [l.account_id, Math.abs(l.amount)];
+    return [l.account_id, l.type === "asset" ? l.amount : -l.amount];
   }));
+  // 基準日は入れてある開始残高の日。変えなければ、額を変えた口座だけを送り、ほかの口座の日付を動かさない
+  const firstDate = existing.map((e) => e.date).sort()[0] ?? today();
   const form = h("form", { id: "opening-form" },
-    group(field("基準日", h("input", { name: "date", type: "date", value: today() }))),
+    group(field("基準日", h("input", { name: "date", type: "date", value: firstDate }))),
     SIDES.map(([label, is]) => {
       const part = targets.filter(is);
       return part.length ? [h("span", { class: "section-head" }, label === "カード" ? "カードの未払い" : label === "借入" ? "借入残高" : label),
@@ -2125,10 +2139,13 @@ async function openingView() {
   form.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const balances = [];
+    const moved = form.elements.date.value !== firstDate;
     for (const a of targets) {
-      const v = form.elements[`a${a.id}`].value.trim();
-      if (v !== "") balances.push({ account_id: a.id, amount: Number(v.replaceAll(",", "")) });
-      else if (opening.has(a.id)) balances.push({ account_id: a.id, amount: 0 });
+      const v = form.elements[`a${a.id}`].value.trim().replace("−", "-");
+      const amount = v === "" ? 0 : parseNum(v);
+      if (v === "" && !opening.has(a.id)) continue;
+      if (!moved && opening.has(a.id) && opening.get(a.id) === amount) continue;
+      balances.push({ account_id: a.id, amount });
     }
     try {
       await api("POST", "/api/opening", { date: form.elements.date.value, balances });
@@ -2264,7 +2281,7 @@ async function recurringView() {
 
 // 分割払いの行。まだ請求に載っていない回の数と額を出す
 function installmentCell(x, name, withCard = true) {
-  const left = x.count - x.start_number + 1 - x.recorded;
+  const left = x.left ?? x.count - x.start_number + 1 - x.recorded;
   // 払い終えた回の割合を細い棒で出す
   const paid = Math.min(1, Math.max(0, (x.count - left) / x.count));
   return cell({ href: `#/installment/${x.id}`, class: "tall inst" },
@@ -2321,7 +2338,10 @@ async function recurringForm(id) {
       ev.preventDefault();
       const d = formData(form);
       if (d.category_id === NEW_CATEGORY) delete d.category_id;
-      const body = { kind, every, ...d, day: Number(d.first_date.slice(8, 10)), shift_holiday: d.shift_holiday ? 1 : 0,
+      // 毎月末日(31日)の繰り返しを31日のない月の開始日で保存しても、末日のままにする
+      const picked = Number(d.first_date.slice(8, 10));
+      const monthEnd = new Date(Date.UTC(Number(d.first_date.slice(0, 4)), Number(d.first_date.slice(5, 7)), 0)).getUTCDate();
+      const body = { kind, every, ...d, day: r && picked === Math.min(r.day, monthEnd) ? r.day : picked, shift_holiday: d.shift_holiday ? 1 : 0,
         end_date: d.end_date ?? null, active: d.paused ? 0 : 1 };
       delete body.paused;
       toast(r ? "保存しました" : "追加しました");
