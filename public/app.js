@@ -1888,7 +1888,8 @@ async function accountsView(params) {
       cell({}, h("span", { class: "grow" }, "資産"), h("span", { class: "value" }, num(b.assets))),
       cell({}, h("span", { class: "grow" }, "カードの未払い"), h("span", { class: "value" }, num(b.card_unpaid))),
       b.bnpl_due ? cell({}, h("span", { class: "grow" }, "後払い"), h("span", { class: "value" }, num(b.bnpl_due))) : null,
-      cell({}, h("span", { class: "grow" }, "借入"), h("span", { class: "value" }, num(sum(b.accounts.filter((a) => a.kind === "loan"))))),
+      // 純資産と同じく、返しすぎた借入は 0 として数える
+      cell({}, h("span", { class: "grow" }, "借入"), h("span", { class: "value" }, num(b.loan_due))),
       cell({}, h("b", { class: "grow" }, "純資産"), h("b", {}, num(b.net_assets)))),
     h("span", { class: "section-head" }, "記録と設定"),
     h("div", { class: "group" },
