@@ -474,8 +474,8 @@ async function home() {
 
   // 見込みの内訳。収入予定と支払予定の数字を押すと、その中身を下に開く。もう一度押すと閉じる
   const flowPanel = h("div", { class: "flow-panel", hidden: true });
-  const flows = { income: m.income.map((x) => flowItem(x.label, x.date, h("span", { class: "inc" }, plus(x.amount)), null, planHref(x))),
-    expenses: m.expenses.map((x) => flowItem(x.label, x.date, minus(x.amount), pendingNote(x), planHref(x))) };
+  const flows = { income: m.income.map((x) => flowItem(phrase(x.label), x.date, h("span", { class: "inc" }, plus(x.amount)), null, planHref(x))),
+    expenses: m.expenses.map((x) => flowItem(phrase(x.label), x.date, minus(x.amount), pendingNote(x), planHref(x))) };
   const stat = (key, label, value) => {
     const rows = flows[key];
     const el = h(rows?.length ? "button" : "div", { class: "stat", type: rows?.length ? "button" : null, "aria-expanded": rows?.length ? "false" : null },
@@ -600,8 +600,8 @@ async function budgetView() {
     h("div", { class: "card", style: "padding-top:4px;padding-bottom:4px" },
       h("div", { class: "group budget", style: "padding-left:0;border-radius:0" },
       h("div", { class: "cell" }, h("span", { class: "grow" }, "月初残高"), h("span", { class: "amount" }, num(b.opening_liquid))),
-      part("収入予定", plus(sum(b.income)), b.income.map((x) => item(x.label, x.date, h("span", { class: "inc" }, plus(x.amount)), null, planHref(x)))),
-      part("支払予定", minus(sum(b.expenses)), b.expenses.map((x) => item(x.label, x.date, minus(x.amount), pendingNote(x), planHref(x)))),
+      part("収入予定", plus(sum(b.income)), b.income.map((x) => item(phrase(x.label), x.date, h("span", { class: "inc" }, plus(x.amount)), null, planHref(x)))),
+      part("支払予定", minus(sum(b.expenses)), b.expenses.map((x) => item(phrase(x.label), x.date, minus(x.amount), pendingNote(x), planHref(x)))),
       h("label", { class: "cell field" }, h("span", { class: "grow" }, "貯金に回す金額"), h("span", { class: "minus" }, "−"), buffer))),
   ];
 }
@@ -739,7 +739,8 @@ async function entryForm(existing, opts = {}) {
       const card = list.find((a) => a.id === Number(form.elements.from_account_id?.value) && a.kind === "card");
       const date = form.elements.date.value;
       dueRow.hidden = true;
-      if (!card || !date) return;
+      // 分割払いの購入は一度に引き落とされないので、引き落とし予定は回ごとに分割払いの画面で出す
+      if (!card || !date || inst?.number === 0) return;
       // 保存してある取引は請求月が決まっているので、利用日ではなく請求月から出す(分割払いの回など)
       const saved = existing?.billing_month && card.id === init.from_account_id && date === init.date;
       try {
@@ -1020,7 +1021,7 @@ async function entryForm(existing, opts = {}) {
     });
     const titles = { expense: "支出", income: "収入", transfer: "振替" };
     fill(box,
-      sheetBar(existing || src ? (src ? `${titles[kind]}の予定` : titles[kind]) : seg,
+      sheetBar(existing || src ? (src ? `${titles[kind]}の予定` : inst ? (inst.number > 0 ? "分割払いの回" : "分割払いで購入") : titles[kind]) : seg,
         { form: "entry-form", back: existing ? "#/list" : opts.plan ? "#/plan" : "#/", save: opts.confirm ? "記録" : undefined }),
       camera,
       isStatement && !inst ? h("p", { class: "footnote", style: "margin:0;padding:0 4px" }, "カード明細から取り込んだ取引のため、日付・金額・支払方法は変更できません。") : null,
@@ -1251,6 +1252,11 @@ async function recoveryCard(e) {
 
 // ---- 一覧 ----
 
+/** 明細の店名は全角英数や半角カナのまま届くので、表示のときだけ揃える(記録は変えない) */
+const shownName = (s) => (s ? s.normalize("NFKC") : s);
+/** 「三井住友ゴールド 引き落とし」のような題を、空白の位置でだけ折り返す */
+const phrase = (s) => (s && s.includes(" ") ? s.split(" ").flatMap((t, i) => [i ? " " : "", h("span", { class: "ph" }, t)]) : s);
+
 function describeEntry(e) {
   const pos = e.lines.filter((l) => l.amount > 0);
   const neg = e.lines.filter((l) => l.amount < 0);
@@ -1479,11 +1485,12 @@ const isInstallmentPayment = (e) => e.lines.some((l) => l.kind === "deferred" &&
 
 function entryCell(e) {
   if (isInstallmentPayment(e)) return installmentPaymentCell(e);
+  if (e.kind === "transfer" && e.lines.some((l) => l.type === "expense")) return repaymentCell(e);
   const transfer = !["expense", "income"].includes(e.kind) && !e.lines.some((l) => l.type === "expense" || l.type === "income");
   const cat = e.lines.find((l) => l.type === "expense" || l.type === "income");
   return cell({ href: `#/entry/${e.id}`, class: "tall plain" },
     cat ? badge(cat.name) : badge(transfer ? "transfer" : e.lines.find((l) => l.amount > 0)?.kind ?? "transfer"),
-    h("div", { class: "grow" }, h("span", {}, e.payee || (transfer ? "振替" : "（内容なし）")), h("span", { class: "detail" }, describeEntry(e))),
+    h("div", { class: "grow" }, h("span", {}, shownName(e.payee) || (transfer ? "振替" : "（内容なし）")), h("span", { class: "detail" }, describeEntry(e))),
     e.provisional ? h("span", { class: "pill" }, "仮") : null,
     e.advance && !e.settled ? h("span", { class: "pill" }, "立替") : null,
     ["ai", "keyword", "none"].includes(e.category_source) ? h("span", { class: "pill" }, "AI") : null,
@@ -1493,12 +1500,24 @@ function entryCell(e) {
       : h("span", { class: `amount${transfer ? " muted" : ""}` }, transfer ? num(entryAmount(e)) : minus(entryAmount(e))));
 }
 
+/** 利息を分けた返済。払った全額を振替として出し、元金と利息の内訳を添える */
+function repaymentCell(e) {
+  const from = e.lines.filter((l) => l.amount < 0);
+  const principal = e.lines.filter((l) => l.amount > 0 && l.type !== "expense").reduce((s, l) => s + l.amount, 0);
+  const interest = e.lines.filter((l) => l.type === "expense").reduce((s, l) => s + l.amount, 0);
+  return cell({ href: `#/entry/${e.id}`, class: "tall plain" },
+    badge("transfer"),
+    h("div", { class: "grow" }, h("span", {}, shownName(e.payee) || "返済"),
+      h("span", { class: "detail" }, `元金 ${num(principal)}・利息 ${num(interest)}　${from.map((l) => l.name).join("・")}`)),
+    h("span", { class: "amount muted" }, num(-from.reduce((s, l) => s + l.amount, 0))));
+}
+
 function installmentPaymentCell(e) {
   const card = e.lines.find((l) => l.amount < 0);
   const fee = e.lines.filter((l) => l.type === "expense").reduce((s, l) => s + l.amount, 0);
   return cell({ href: `#/entry/${e.id}`, class: "tall plain" },
     badge("card"),
-    h("div", { class: "grow" }, h("span", {}, e.payee || "分割払い"),
+    h("div", { class: "grow" }, h("span", {}, shownName(e.payee) || "分割払い"),
       h("span", { class: "detail" }, [`分割払い　${card?.name ?? ""}`, fee ? `うち手数料 ${num(fee)}円` : ""].filter(Boolean).join("　"))),
     e.provisional ? h("span", { class: "pill" }, "仮") : null,
     h("span", { class: "amount muted" }, num(-(card?.amount ?? 0))));
@@ -1620,7 +1639,7 @@ async function calendarView(params) {
     h("div", { class: "group" },
       (byDay.get(d) ?? []).map(entryCell),
       (plannedBy.get(d) ?? []).map((p) => cell({ href: planHref(p) },
-        h("div", { class: "grow" }, h("span", {}, p.label), h("span", { class: "detail" }, p.kind === "card" ? `${p.via}の引き落とし分` : ["予定", pendingNote(p)].filter(Boolean).join("・"))),
+        h("div", { class: "grow" }, h("span", {}, phrase(p.label)), h("span", { class: "detail" }, p.kind === "card" ? `${p.via}の引き落とし分` : ["予定", pendingNote(p)].filter(Boolean).join("・"))),
         h("span", { class: "amount muted" }, p.kind === "income" ? plus(p.amount) : minus(p.amount))))),
   ])];
 
@@ -1985,7 +2004,7 @@ function shortfallDetail(x) {
     x.items.map((d) => {
       left -= d.amount;
       return cell({ class: "sub", href: `#/account/${d.account_id}` },
-        h("span", { class: "grow" }, h("span", {}, d.name), h("span", { class: "detail" }, `${dayLabel(d.date)}・引き落とし後 ${num(left)}`)),
+        h("span", { class: "grow" }, h("span", {}, d.name), h("span", { class: "detail wrap" }, `${dayLabel(d.date)}・`, h("span", { class: "ph" }, `引き落とし後 ${num(left)}`))),
         h("span", { class: "amount" }, num(-d.amount)));
     }),
     cell({}, h("span", { class: "grow" }, h("b", {}, "不足額")), h("b", { class: "neg" }, num(x.short))))];
@@ -2250,11 +2269,11 @@ function installmentCell(x, name, withCard = true) {
   const paid = Math.min(1, Math.max(0, (x.count - left) / x.count));
   return cell({ href: `#/installment/${x.id}`, class: "tall inst" },
     h("div", { class: "grow" },
-      h("span", {}, x.payee || name(x.category_id)),
+      h("span", {}, shownName(x.payee) || name(x.category_id)),
       h("span", { class: "detail" }, [withCard ? name(x.card_id) : "", `残り${left}回`,
         x.next ? `次回：${monthTitle(x.next.month)}請求` : ""].filter(Boolean).join("　")),
       h("div", { class: "bar inst-bar", role: "img", "aria-label": `${x.count}回のうち${x.count - left}回払い済み` }, h("div", { style: `width:${paid * 100}%` }))),
-    h("span", { class: "amount" }, minus(x.remaining)));
+    h("span", { class: "amount" }, num(x.remaining)));
 }
 
 async function recurringForm(id) {
