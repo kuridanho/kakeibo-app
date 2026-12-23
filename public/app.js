@@ -535,7 +535,8 @@ async function home() {
       waterfall,
       h("div", { class: "group budget", style: "padding-left:0;border-radius:0;background:none" },
         b.non_liquid_total ? legend("--tint-3", "その他の資産", b.non_liquid_total) : null,
-        h("div", { class: "cell" }, h("span", { class: "grow" }, "純資産"), h("b", { class: `amount${b.net_assets < 0 ? " neg" : ""}` }, num(b.net_assets))))),
+        // その他の資産がなければ純資産は実質残高と同額になるので、重ねて出さない
+        b.non_liquid_total ? h("div", { class: "cell" }, h("span", { class: "grow" }, "純資産"), h("b", { class: `amount${b.net_assets < 0 ? " neg" : ""}` }, num(b.net_assets))) : null)),
     todos.length ? h("section", { class: "block" },
       h("h2", { class: "block-head" }, h("span", {}, "確認すること"), h("span", { class: "count" }, todos.length)),
       h("div", { class: "todo-grid" }, todos.map(([href, label, n, glyph, color]) =>
@@ -1808,11 +1809,18 @@ function reorderGroup(items, label) {
   return { group, save: () => [...group.children].map((r) => Number(r.dataset.id)) };
 }
 
+/** カードの未払い。請求に載った分に、まだ記録していない分割払いの残りの回を合算した額。
+ *  ホームの内訳、カードの一覧、カードの画面で同じ額を出す */
+const cardOwed = (b, a) => {
+  const rows = (b.card_unpaid_by_month ?? []).filter((u) => u.account_id === a.id);
+  return rows.length ? rows.reduce((s, u) => s + u.amount, 0) : a.balance;
+};
+
 /** 資産の見出しごとのまとまり。ホームと設定で同じ並びにする */
 const assetGroups = (b) => [
   ["手元資金", b.accounts.filter((a) => a.type === "asset" && a.liquid)],
   ["その他の資産", b.accounts.filter((a) => a.type === "asset" && !a.liquid)],
-  ["カード", b.accounts.filter((a) => a.kind === "card")],
+  ["カード", b.accounts.filter((a) => a.kind === "card").map((a) => ({ ...a, balance: cardOwed(b, a) }))],
   ["借入", b.accounts.filter((a) => a.kind === "loan")],
 ].filter(([, as]) => as.length);
 
@@ -1968,10 +1976,12 @@ async function accountView(id) {
   const [b, history, entries, interest, installments] = await Promise.all([api("GET", "/api/balances"), api("GET", `/api/balance-checks?account_id=${id}`),
     api("GET", `/api/entries?account_id=${id}&limit=30`), a.kind === "loan" ? api("GET", `/api/accounts/${id}/interest`) : null,
     a.kind === "card" ? api("GET", "/api/installments") : []]);
-  const bal = b.accounts.find((x) => x.id === a.id)?.balance ?? 0;
+  const raw = b.accounts.find((x) => x.id === a.id);
+  const bal = a.kind === "card" && raw ? cardOwed(b, raw) : raw?.balance ?? 0;
+  // カードの未払いを引き落としの日ごとに。分割払いの残りの回も、請求される月の行に含める
+  const dues = a.kind === "card" ? b.card_dues.filter((x) => x.account_id === a.id) : [];
   // 未払いには請求に載った回までしか入らないので、まだ載っていない分割の回を別に足して見せる
   const paying = installments.filter((x) => x.card_id === a.id && !x.done);
-  const later = paying.reduce((s, x) => s + x.remaining, 0);
   const name = (cid) => list.find((x) => x.id === cid)?.name ?? "";
   const row = (label, value) => cell({}, h("span", { class: "grow" }, label), h("span", { class: "value" }, value));
   const recent = entries.filter((e) => e.kind !== "opening");
@@ -1981,7 +1991,10 @@ async function accountView(id) {
     h("div", { class: "navrow" }, h("h1", {}, a.name), h("div", {}, h("a", { class: "text", href: `#/account/${a.id}/edit` }, "編集"))),
     h("div", { class: "card" }, h("div", { class: "row" },
       h("span", {}, a.kind === "card" ? "未払い額" : a.kind === "loan" ? "借入残高" : "残高"), h("span", { class: "title1" }, yenBig(bal)))),
-    paying.length ? group(row("未請求の分割払い", num(later)), row("分割払いを含めた合計", num(bal + later))) : null,
+    dues.length ? [h("span", { class: "section-head" }, "引き落とし"), group(
+      dues.slice(0, 2).map((x) => row(x.date ? dayLabel(x.date) : x.billing_month ? `${monthTitle(x.billing_month)}請求` : "請求月未定", num(x.amount))),
+      // 3回目以降は分割払いの回が月ごとに続くだけなので、1行に合算する
+      dues.length > 2 ? row(`${dues[2].billing_month ? `${monthTitle(dues[2].billing_month)}請求` : "その後"}以降（${dues.length - 2}回）`, num(dues.slice(2).reduce((s, x) => s + x.amount, 0))) : null)] : null,
     short ? shortfallDetail(short) : null,
     interest ? loanInterest(interest) : null,
     a.kind === "loan" ? group(
