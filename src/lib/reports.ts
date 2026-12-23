@@ -3,7 +3,7 @@
 import type { Account, Env } from "../types";
 import { addDays, addMonths, billingMonth, dayInMonth, diffDays, monthOf, monthsOfYear, nextBankDay, periodYear, todayJST } from "./dates";
 import { pendingPayments, recordInstallments } from "./installments";
-import { beforeFirstPayment, loanPayment } from "./interest";
+import { beforeFirstPayment, loanPayment, loanPaymentAhead } from "./interest";
 import { balanceOf, createEntry } from "./ledger";
 import type { Planned } from "./planned";
 import { occurrence, recordRecurring, type Recurring } from "./recurring";
@@ -109,7 +109,7 @@ export async function balances(db: D1Database, today = todayJST()) {
       if (date < today || date > until || beforeFirstPayment(x, m)) continue;
       if (await db.prepare("SELECT 1 FROM entries WHERE auto_key = ?").bind(`payment:${x.id}:${m}`).first()) continue;
       // 借入は自動の返済と同じ額にする
-      const amount = x.kind === "card" ? await cardDue(db, x.id, m) : (await loanPayment(db, x, m)).amount;
+      const amount = x.kind === "card" ? await cardDue(db, x.id, m) : (await loanPaymentAhead(db, x, m, today)).amount;
       if (amount > 0) soon.push({ x, date, amount });
     }
   }

@@ -5,7 +5,7 @@
 import type { Account } from "../types";
 import { advanceItems } from "./budget";
 import { addMonths, dayInMonth, monthOf, nextBankDay, todayJST } from "./dates";
-import { beforeFirstPayment, loanPayment } from "./interest";
+import { beforeFirstPayment, loanPaymentAhead } from "./interest";
 import type { Planned as PlannedRow } from "./planned";
 import { occurrence, type Recurring } from "./recurring";
 import { cardDueAhead } from "./reports";
@@ -78,7 +78,7 @@ export async function calendarMonth(db: D1Database, month: string, today = today
       for (const u of usage) planned.push({ date, label: u.label, amount: u.amount, kind: "card", via: a.name, planned_id: u.planned_id, href: u.href });
     } else {
       // 借入は自動の返済と同じ額。返し終えた借入は出さない
-      const { amount } = await loanPayment(db, a, m);
+      const { amount } = await loanPaymentAhead(db, a, m, today);
       if (amount > 0) planned.push({ date, label: `${a.name} 返済`, amount, kind: "payment", href: `#/account/${a.id}/edit` });
     }
   }

@@ -4,6 +4,7 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
 import { app } from "../src/index";
+import { nextMonthBudget } from "../src/lib/budget";
 import { calendarMonth } from "../src/lib/calendar";
 import { loanOverview } from "../src/lib/interest";
 import { balances } from "../src/lib/reports";
@@ -57,6 +58,19 @@ describe("借入の返済予定額", () => {
     const may = (await balances(db, "2031-05-01")).shortfalls.find((x: any) => x.account_id === poor);
     // 5月の返済は5000円で、利息はその中に含む
     expect(may?.due).toBe(5000);
+  });
+
+  it("今月の返済で返し終える借入は、来月の予算とカレンダーに返済を見込まない", async () => {
+    const loan = (await api("POST", "/api/accounts", {
+      name: "完済間近", type: "liability", kind: "loan", payment_day: 28, payment_amount: 624, payment_account_id: bank,
+    })).id;
+    await api("POST", "/api/opening", { date: "2031-01-01", balances: [{ account_id: loan, amount: 591 }] });
+    const b = await nextMonthBudget(db, "2032-12-20");
+    expect(b.expenses.filter((x) => x.label === "完済間近 返済")).toHaveLength(0);
+    const dec = await calendarMonth(db, "2032-12", "2032-12-20");
+    const jan = await calendarMonth(db, "2033-01", "2032-12-20");
+    expect(dec.planned.find((p) => p.label === "完済間近 返済")?.amount).toBe(591);
+    expect(jan.planned.filter((p) => p.label === "完済間近 返済")).toHaveLength(0);
   });
 
   it("返済日を過ぎて記録がない月は、次回返済に過ぎた日を出さない", async () => {

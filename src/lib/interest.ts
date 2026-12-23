@@ -53,16 +53,32 @@ export async function accruedInterest(db: D1Database, a: Pick<Account, "id" | "a
   return Math.floor(sum + 1e-9);
 }
 
-/** 請求月 month の返済額と、そのうちの利息 */
-export async function loanPayment(db: D1Database, a: Loan, month: string): Promise<{ amount: number; interest: number }> {
+/** 請求月 month の返済額と、そのうちの利息。repaid はまだ記録していない先の返済で減る元金 */
+export async function loanPayment(db: D1Database, a: Loan, month: string, repaid = 0): Promise<{ amount: number; interest: number }> {
   const { from, to } = interestPeriod(a, month);
   const interest = await accruedInterest(db, a, from, to);
   // 年率のある借入は、前月末までに借りた分だけを返す
-  const owed = Math.min(await owedAt(db, a.id, "9999-12-31"),
-    a.annual_rate ? await owedAt(db, a.id, dayInMonth(addMonths(month, -1), 31)) : Infinity);
+  const owed = Math.max(0, Math.min(await owedAt(db, a.id, "9999-12-31"),
+    a.annual_rate ? await owedAt(db, a.id, dayInMonth(addMonths(month, -1), 31)) : Infinity) - repaid);
   const amount = Math.max(0, Math.min(a.payment_amount ?? 0, owed + interest));
   // 返済額が利息に届かないときは、全額を利息にする
   return { amount, interest: Math.min(interest, amount) };
+}
+
+/**
+ * 先の請求月 month の返済の見込み。それより前の、まだ記録していない返済(今月の返済など)で元金が減った後の残高から出す。
+ * 前の返済で返し終える借入は、その後の月の返済を見込まない
+ */
+export async function loanPaymentAhead(db: D1Database, a: Loan, month: string, today = todayJST()): Promise<{ amount: number; interest: number }> {
+  let repaid = 0;
+  for (let m = addMonths(monthOf(today), -1); a.payment_day && m < month; m = addMonths(m, 1)) {
+    if (beforeFirstPayment(a, m) || nextBankDay(dayInMonth(m, a.payment_day)) < today) continue;
+    if (await db.prepare("SELECT 1 FROM entries WHERE auto_key = ?").bind(`payment:${a.id}:${m}`).first()) continue;
+    const p = await loanPayment(db, a, m, repaid);
+    repaid += p.amount - p.interest;
+  }
+  if (repaid > 0 && await owedAt(db, a.id, "9999-12-31") - repaid <= 0) return { amount: 0, interest: 0 };
+  return loanPayment(db, a, month, repaid);
 }
 
 /**
