@@ -5,7 +5,7 @@
 import type { Account } from "../types";
 import { advanceItems } from "./budget";
 import { addMonths, dayInMonth, monthOf, nextBankDay, todayJST } from "./dates";
-import { beforeFirstPayment } from "./interest";
+import { beforeFirstPayment, loanPaymentAhead } from "./interest";
 import type { Planned as PlannedRow } from "./planned";
 import { occurrence, type Recurring } from "./recurring";
 import { cardDueAhead } from "./reports";
@@ -50,12 +50,16 @@ export async function calendarMonth(db: D1Database, month: string, today = today
   const { results: rs } = await db.prepare("SELECT * FROM recurring WHERE active = 1").all<Recurring>();
   // 今日の回は毎朝7時の処理で記録されるまで予定として出す。過ぎた日は記録のほうに出る
   const recorded = async (key: string) => !!(await db.prepare("SELECT 1 FROM entries WHERE auto_key = ?").bind(key).first());
+  // 月末の回が休日で翌月にずれることがあるので、前月の回も見て、日付がこの月に入るものだけを出す
+  const months = [addMonths(month, -1), month];
   for (const r of rs) {
     if (viaCard(r)) continue;
-    const date = occurrence(r, month);
-    if (!date || date < today || date < r.first_date || (r.end_date && date > r.end_date)) continue;
-    if (date === today && await recorded(`recurring:${r.id}:${month}`)) continue;
-    planned.push({ date, label: r.payee || "繰り返し", amount: r.amount, kind: r.kind, href: `#/recurring/${r.id}` });
+    for (const m of months) {
+      const date = occurrence(r, m);
+      if (!date || monthOf(date) !== month || date < today || date < r.first_date || (r.end_date && date > r.end_date)) continue;
+      if (date === today && await recorded(`recurring:${r.id}:${m}`)) continue;
+      planned.push({ date, label: r.payee || "繰り返し", amount: r.amount, kind: r.kind, href: `#/recurring/${r.id}` });
+    }
   }
 
   // 一度きりの予定は、日が過ぎてもまだ確かめていなければ出しておく
@@ -64,16 +68,18 @@ export async function calendarMonth(db: D1Database, month: string, today = today
     .bind(`${month}-01`, `${month}-31`).all<PlannedRow>();
   for (const p of ps) if (!viaCard(p)) planned.push({ date: p.date, label: p.payee || "予定", amount: p.amount, kind: p.kind, planned_id: p.id, href: `#/planned/${p.id}` });
 
-  for (const a of payers) {
-    const date = nextBankDay(dayInMonth(month, a.payment_day!));
-    if (date < today || beforeFirstPayment(a, month)) continue;
-    if (date === today && await recorded(`payment:${a.id}:${month}`)) continue;
+  for (const a of payers) for (const m of months) {
+    const date = nextBankDay(dayInMonth(m, a.payment_day!));
+    if (monthOf(date) !== month || date < today || beforeFirstPayment(a, m)) continue;
+    if (date === today && await recorded(`payment:${a.id}:${m}`)) continue;
     if (a.kind === "card") {
-      const { amount, usage, pending } = await cardDueAhead(db, a, month);
+      const { amount, usage, pending } = await cardDueAhead(db, a, m);
       if (amount > 0) planned.push({ date, label: `${a.name} 引き落とし`, amount, kind: "payment", href: `#/account/${a.id}/edit`, ...(pending ? { pending } : {}) });
       for (const u of usage) planned.push({ date, label: u.label, amount: u.amount, kind: "card", via: a.name, planned_id: u.planned_id, href: u.href });
-    } else if (a.payment_amount) {
-      planned.push({ date, label: `${a.name} ${a.kind === "bnpl" ? "支払い" : "返済"}`, amount: a.payment_amount, kind: "payment", href: `#/account/${a.id}/edit` });
+    } else {
+      // 借入と後払いは自動の返済と同じ額。返し終えたものは出さない
+      const { amount } = await loanPaymentAhead(db, a, m, today);
+      if (amount > 0) planned.push({ date, label: `${a.name} ${a.kind === "bnpl" ? "支払い" : "返済"}`, amount, kind: "payment", href: `#/account/${a.id}/edit` });
     }
   }
   // 来月使える額と同じく、回収していない立て替えは来月の初めに戻る見込みとして出す

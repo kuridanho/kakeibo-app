@@ -406,7 +406,10 @@ export async function convertToInstallment(db: D1Database, entryId: number, inpu
   const f = paymentFields(p, card, first);
   // 取り込んだ明細の請求額から、分割にした分を外す。1回目がその請求月なら1回目の額だけ残す
   if (entry.statement_import_id !== null && entry.provisional === 0) {
-    await db.prepare("UPDATE statement_imports SET imported_total = imported_total - ? WHERE id = ?")
+    // 同じ請求月の明細を取り込み直していれば、引き落とし額に使う最新の取り込みから外す
+    await db.prepare(`UPDATE statement_imports SET imported_total = imported_total - ? WHERE id = (
+        SELECT s.id FROM statement_imports s JOIN statement_imports o ON o.id = ?
+        WHERE s.account_id = o.account_id AND s.billing_month = o.billing_month ORDER BY s.id DESC LIMIT 1)`)
       .bind(principal - (first.month === entry.billing_month ? first.amount : 0), entry.statement_import_id).run();
   }
   await updateEntry(db, entry.id, {

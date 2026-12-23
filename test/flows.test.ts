@@ -227,12 +227,12 @@ describe("借入の返済", () => {
     await balanced();
   });
 
-  it("利息は借入への振替でしか分けられない", async () => {
+  it("利息は借入への振替でしか分けられず、返済額を超えられない", async () => {
     await expect(api("POST", "/api/entries", {
       kind: "transfer", date: "2027-01-28", amount: 1000, from_account_id: bank, to_account_id: wallet, interest: 100,
     })).rejects.toThrow("借入");
     await expect(api("POST", "/api/entries", {
-      kind: "transfer", date: "2027-01-28", amount: 1000, from_account_id: bank, to_account_id: loan, interest: 1000,
+      kind: "transfer", date: "2027-01-28", amount: 1000, from_account_id: bank, to_account_id: loan, interest: 1001,
     })).rejects.toThrow("400");
   });
 });
