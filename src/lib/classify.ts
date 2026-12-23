@@ -139,9 +139,13 @@ export async function classifyMerchants(env: Env, merchants: string[]): Promise<
     const rule = exact.get(key) ?? contains.find((r) => key.includes(r.pattern));
     if (rule) {
       const a = await resolveAccount(db, rule.account_id);
-      // AIが前に「その他」としか決められなかった店は、答えがなければ尋ねる
-      const unclear = rule.origin === "ai" && a.id === other?.id && !notes.has(key);
-      result.set(key, { account_id: a.id, source: rule.origin === "ai" ? "ai" : "rule", unclear });
+      // AIが前に「その他」としか決められなかった店は、答えがなければ尋ね、答えがあればそれを添えて AI に聞き直す
+      const vague = rule.origin === "ai" && a.id === other?.id;
+      if (vague && notes.has(key)) {
+        unknown.push(key);
+        continue;
+      }
+      result.set(key, { account_id: a.id, source: rule.origin === "ai" ? "ai" : "rule", unclear: vague });
     } else {
       unknown.push(key);
     }
@@ -162,7 +166,8 @@ export async function classifyMerchants(env: Env, merchants: string[]): Promise<
         if (!a) continue;
         result.set(key, { account_id: a.id, source: "ai", unclear: false });
         await db
-          .prepare("INSERT OR IGNORE INTO category_rules (pattern, match, account_id, origin) VALUES (?, 'exact', ?, 'ai')")
+          .prepare(`INSERT INTO category_rules (pattern, match, account_id, origin) VALUES (?, 'exact', ?, 'ai')
+            ON CONFLICT (pattern, match) DO UPDATE SET account_id = excluded.account_id WHERE category_rules.origin = 'ai'`)
           .bind(key, a.id)
           .run();
       }

@@ -156,6 +156,14 @@ app.get("/api/accounts/:id/due", async (c) => {
   return c.json({ billing_month: month, date: nextBankDay(dayInMonth(month, a.payment_day)), payment_account_id: a.payment_account_id });
 });
 
+// 日 date の終わりの帳簿の残高。残高照合で、入力した日の残高と比べるときに使う
+app.get("/api/accounts/:id/balance", async (c) => {
+  const a = await getAccount(c.env.DB, int(c.req.param("id"), "id"));
+  const date = c.req.query("date") ?? todayJST();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new LedgerError("日付が正しくありません");
+  return c.json({ date, balance: await balanceOf(c.env.DB, a, date) });
+});
+
 app.get("/api/accounts/:id/interest", async (c) => {
   const a = await getAccount(c.env.DB, int(c.req.param("id"), "id"));
   if (a.kind !== "loan") throw new LedgerError("借入ではありません");
@@ -378,6 +386,10 @@ app.get("/api/entries", async (c) => {
     args.push(Number(q.account_id));
   }
   if (q.provisional) where.push("e.provisional = 1");
+  if (q.kind) {
+    where.push("e.kind = ?");
+    args.push(String(q.kind));
+  }
 
   // 一覧は cursor で続きを読む。cursor は最後に返した行の「日付|id」
   const paged = q.paged === "1" || q.cursor !== undefined;
@@ -618,7 +630,7 @@ app.get("/api/installments", async (c) => {
     const card = cards.find((a) => a.id === p.card_id)!;
     const recorded = new Set((await recordedPayments(db, p.id)).map((r) => r.number));
     const rest = schedule(p, card).filter((x) => x.number >= p.start_number && !recorded.has(x.number));
-    return { ...p, recorded: recorded.size, remaining: rest.reduce((s, x) => s + x.amount, 0), next: rest[0] ?? null, done: rest.length === 0, today };
+    return { ...p, recorded: recorded.size, left: rest.length, remaining: rest.reduce((s, x) => s + x.amount, 0), next: rest[0] ?? null, done: rest.length === 0, today };
   })));
 });
 
@@ -644,8 +656,9 @@ app.put("/api/installments/:id", async (c) => {
   const p = await getInstallment(db, int(c.req.param("id"), "id"));
   const body = await c.req.json<Partial<Installment> & { fee?: number }>();
   const next: Installment = { ...p };
+  const labels = { category_id: "カテゴリ", count: "支払回数", principal: "利用額", first_payment: "1回目の支払額", payment: "2回目以降の支払額" } as const;
   for (const k of ["category_id", "count", "principal", "first_payment", "payment"] as const) {
-    if (body[k] !== undefined) next[k] = int(body[k], k);
+    if (body[k] !== undefined) next[k] = int(body[k], labels[k]);
   }
   if (body.payee !== undefined) next.payee = String(body.payee);
   if (body.memo !== undefined) next.memo = String(body.memo);

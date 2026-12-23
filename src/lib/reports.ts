@@ -3,7 +3,7 @@
 import type { Account, Env } from "../types";
 import { addDays, addMonths, billingMonth, dayInMonth, diffDays, monthOf, monthsOfYear, nextBankDay, periodYear, todayJST } from "./dates";
 import { pendingPayments, recordInstallments } from "./installments";
-import { beforeFirstPayment, loanPayment } from "./interest";
+import { beforeFirstPayment, loanPayment, loanPaymentAhead } from "./interest";
 import { balanceOf, createEntry } from "./ledger";
 import type { Planned } from "./planned";
 import { occurrence, recordRecurring, type Recurring } from "./recurring";
@@ -101,17 +101,31 @@ export async function balances(db: D1Database, today = todayJST()) {
   const dueSoon: { bank: number; account_id: number; name: string; date: string; amount: number }[] = [];
   const until = addDays(today, SHORTFALL_DAYS);
   const month = monthOf(today);
+  const soon: { x: AccountBalance; date: string; amount: number }[] = [];
   for (const x of accounts) {
     if ((x.kind !== "card" && x.kind !== "loan") || !x.payment_day || !x.payment_account_id) continue;
     for (const m of [addMonths(month, -1), month, addMonths(month, 1)]) {
       const date = nextBankDay(dayInMonth(m, x.payment_day));
       if (date < today || date > until || beforeFirstPayment(x, m)) continue;
       if (await db.prepare("SELECT 1 FROM entries WHERE auto_key = ?").bind(`payment:${x.id}:${m}`).first()) continue;
-      const amount = x.kind === "card" ? await cardDue(db, x.id, m) : Math.min(x.payment_amount ?? 0, Math.max(x.balance, 0));
-      // 先に引く口座の残高で足りる分は、引き落とし口座の不足に数えない
-      const { rest } = await splitPayment(db, x, amount, today);
-      if (rest > 0) dueSoon.push({ bank: x.payment_account_id, account_id: x.id, name: x.name, date, amount: rest });
+      // 借入は自動の返済と同じ額にする
+      const amount = x.kind === "card" ? await cardDue(db, x.id, m) : (await loanPaymentAhead(db, x, m, today)).amount;
+      if (amount > 0) soon.push({ x, date, amount });
     }
+  }
+  // 先に引く口座の残高で足りる分は、引き落とし口座の不足に数えない。
+  // 同じ口座を先に引く引き落としが複数あれば、日の早い順に残高を使い切る
+  const prepayLeft = new Map<number, number>();
+  for (const { x, date, amount } of soon.sort((p, q) => p.date.localeCompare(q.date) || p.x.id - q.x.id)) {
+    let rest = amount;
+    const p = x.prepay_account_id;
+    if (p && p !== x.payment_account_id) {
+      if (!prepayLeft.has(p)) prepayLeft.set(p, Math.max(await balanceOf(db, { id: p, type: "asset" }, today), 0));
+      const used = Math.min(rest, prepayLeft.get(p)!);
+      prepayLeft.set(p, prepayLeft.get(p)! - used);
+      rest -= used;
+    }
+    if (rest > 0) dueSoon.push({ bank: x.payment_account_id!, account_id: x.id, name: x.name, date, amount: rest });
   }
   const shortfalls = accounts
     .filter((a) => a.type === "asset")
@@ -379,7 +393,8 @@ export async function recordDuePayments(db: D1Database, today = todayJST()) {
       ...(interestId ? [{ account_id: interestId, amount: interest }] : []),
       ...(prepay ? [{ account_id: a.prepay_account_id!, amount: -prepay }] : []),
       { account_id: a.payment_account_id!, amount: -rest },
-    ].filter((l) => l.amount !== 0)));
+      // 返済が全額利息のときも借入の行を残し、どの借入の利息かを分かるようにする
+    ].filter((l) => l.amount !== 0 || l.account_id === a.id)));
   }
   return created;
 }
@@ -387,8 +402,8 @@ export async function recordDuePayments(db: D1Database, today = todayJST()) {
 /** 全テーブルをJSONにしてR2へ控える */
 export async function backupToR2(env: Env, today = todayJST()) {
   if (!env.BUCKET) return null;
-  const tables = ["accounts", "entries", "lines", "category_rules", "statement_imports", "balance_checks",
-    "month_reports", "entry_changes", "settings", "recurring", "planned", "installments"];
+  const tables = ["accounts", "entries", "lines", "category_rules", "merchant_names", "statement_imports", "statement_links",
+    "balance_checks", "month_reports", "entry_changes", "settings", "recurring", "planned", "installments"];
   const dump: Record<string, unknown[]> = {};
   for (const t of tables) dump[t] = (await env.DB.prepare(`SELECT * FROM ${t}`).all()).results;
   const key = `backups/${today}.json`;

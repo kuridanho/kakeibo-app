@@ -255,7 +255,7 @@ export async function buildSimple(db: D1Database, input: SimpleInput, opts: { ca
     const interest = input.interest ?? 0;
     if (!Number.isInteger(interest) || interest < 0) throw new LedgerError("利息は円単位で入力してください");
     if (interest > 0 && to.kind !== "loan") throw new LedgerError("利息を分けられるのは借入の返済だけです");
-    if (interest >= input.amount && interest > 0) throw new LedgerError("利息は返済額より少なくしてください");
+    if (interest > 0 && interest > input.amount) throw new LedgerError("利息は返済額以下にしてください");
     lines = [{ account_id: to.id, amount: input.amount - interest }, { account_id: paidWith.id, amount: -input.amount }];
     if (interest > 0) {
       const row = await db.prepare("SELECT id FROM accounts WHERE seed_key = 'interest'").first<{ id: number }>();
