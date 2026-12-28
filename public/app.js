@@ -504,7 +504,7 @@ async function home() {
     // 引き落としに足りない口座は、ほかの何よりも先に出す
     b.shortfalls.map((x) => h("a", { class: "alert", href: `#/account/${x.account_id}` },
       icon(GLYPH.bolt),
-      h("span", { class: "grow" }, h("b", {}, phrase(`${x.name}が${num(x.short)}円不足`)),
+      h("span", { class: "grow" }, h("b", {}, phrase(`${x.name}が`), h("span", { class: "ph" }, `${num(x.short)}円不足`)),
         h("span", {}, x.items.length === 1
           ? `${dayLabel(x.date)} ${x.items[0].name}の引き落とし ${num(x.due)}`
           : `${dayLabel(x.items.at(-1).date)}までの引き落とし${x.items.length}件 ${num(x.due)}`)))),
