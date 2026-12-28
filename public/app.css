@@ -14,6 +14,7 @@
   --tint-soft: rgba(0, 113, 178, 0.11);
   --on-tint: #FFFFFF;
   --red: #D70015;
+  --alert: #D70015;         /* 白い文字を載せる警告の面 */
   --orange: #FF9500;
   --green: #34C759;
   --chevron: #B8C0C7;
@@ -46,6 +47,7 @@
     --tint-soft: rgba(90, 200, 250, 0.16);
     --on-tint: #001F2E;
     --red: #FF6961;
+    --alert: #A3101C;
     --orange: #FF9F0A;
     --green: #30D158;
     --chevron: #5E6368;
@@ -121,7 +123,7 @@ p, .footnote { text-wrap: pretty; }
 
 /* すべての金額を丸文字＋等幅数字で統一 */
 .hero, .title1, .title2, input.amount, .amount-card .yen,
-.stat-value, .amount, .todo-n, .cal-sum b, .cat-amount,
+.stat-value, .amount, .cal-sum b, .cat-amount,
 .day-head > span:last-child, .block-head .sum, .date-chip b, .day-badge {
   font-family: var(--rounded);
   font-variant-numeric: tabular-nums;
@@ -153,7 +155,8 @@ p, .footnote { text-wrap: pretty; }
 }
 
 /* ---- ヘッダー（トップ・コンパクト・サブ画面） ---- */
-.home-top { display: flex; justify-content: space-between; align-items: flex-end; gap: 8px; padding: 2px 0 0; }
+.home-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 2px 0 0; }
+.home-date { padding: 0 4px; font-size: 15px; font-weight: 600; color: var(--secondary); }
 .home-top .gear {
   width: 38px; height: 38px; border-radius: 50%;
   background: var(--fill); color: var(--tint);
@@ -359,36 +362,36 @@ details.more > summary + * { margin-top: 4px; }
 }
 .stats.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .stats .stat {
+  text-decoration: none;
   min-height: 64px; padding: 10px 10px 10px 12px; border-radius: 0; background: none; color: var(--label);
   display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; text-align: start; font-weight: 400;
 }
 .stats .stat + .stat { border-left: 0.5px solid var(--separator); }
 .stat-label { display: flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; color: var(--secondary); white-space: nowrap; }
 .stat-value { font-size: clamp(15px, 4.4vw, 17px); font-weight: 700; letter-spacing: -0.01em; white-space: nowrap; }
-.stat[aria-expanded] .stat-label::after {
-  content: ""; width: 5px; height: 5px; margin: -2px 0 0 1px;
-  border-right: 1.6px solid currentColor; border-bottom: 1.6px solid currentColor; transform: rotate(45deg); transition: transform 200ms ease;
-}
-.stat[aria-expanded="true"] { background: var(--tint-soft); }
-.stat[aria-expanded="true"] .stat-label::after { transform: rotate(225deg); margin-top: 2px; }
 .stats .stat:active { transform: none; opacity: 1; background: var(--fill); }
-.flow-panel { margin-top: 8px; background: var(--card); border: 0.5px solid var(--hairline); border-radius: var(--radius); padding-left: 14px; overflow: hidden; }
-.flow-panel[hidden] { display: none; }
 
-/* 確認すること 2列札（長い文は2列ぶんに広げて全文表示） */
-.todo-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.todo {
-  display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 8px;
-  min-height: 82px; padding: 12px; border-radius: var(--radius);
-  background: var(--card); border: 0.5px solid var(--hairline); color: var(--label); text-decoration: none;
-  transition: background-color 360ms ease, transform 260ms cubic-bezier(.3, .7, .4, 1.5);
+/* 引き落としに足りない口座 */
+.alert {
+  display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 12px 14px;
+  border-radius: var(--radius); background: var(--alert); color: #FFFFFF; text-decoration: none;
 }
-.todo:active { background: var(--fill); transform: scale(.97); transition-duration: 80ms; }
-.todo .badge { grid-row: 1; grid-column: 1; }
-.todo-n { grid-row: 1; grid-column: 2; justify-self: end; font-size: 16px; font-weight: 700; line-height: 1.1; white-space: nowrap; }
-.todo-n.neg { color: var(--red); }
-.todo-label { grid-row: 2; grid-column: 1 / -1; font-size: 13px; word-break: auto-phrase; font-weight: 500; line-height: 1.3; }
-.todo.wide { grid-column: 1 / -1; min-height: 70px; }
+.alert svg { width: 22px; height: 22px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.alert .grow { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; font-size: 13px; }
+.alert b { font-size: 16px; }
+.alert::after { content: ""; flex: none; width: 7px; height: 7px; border-right: 2px solid; border-top: 2px solid; transform: rotate(45deg); opacity: .7; }
+.alert:active { opacity: .8; }
+
+/* 入出金の予定 */
+.flow-month { padding: 10px 0 2px; font-size: 12px; font-weight: 700; color: var(--secondary); }
+.flow-date { flex: none; width: 36px; display: flex; align-items: baseline; gap: 3px; font-family: var(--rounded); font-size: 11px; color: var(--secondary); }
+.flow-date b { font-size: 17px; color: var(--label); }
+.flow-amount { flex: none; display: flex; flex-direction: column; align-items: flex-end; font-family: var(--rounded); font-size: 12px; color: var(--secondary); white-space: nowrap; }
+.flow-amount b { font-size: 15px; font-weight: 600; color: var(--label); }
+.flow-amount b.inc { color: var(--tint); }
+.cell.flow.low { background: var(--tint-soft); margin-left: -14px; padding-left: 14px; }
+.cell.flow.low .flow-amount > span:not(.neg) { color: var(--label); }
+.cell.flow.low .flow-amount > span { font-weight: 700; }
 
 /* ---- 集計 ---- */
 .cat-card { gap: 10px; }
