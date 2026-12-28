@@ -57,7 +57,7 @@ const TOOLS: Record<string, Tool> = {
   get_month_end: { description: "今月末残高見込みとその内訳", path: () => "/api/month-end" },
   get_next_month_budget: { description: "来月の予算と来月末残高見込み", path: () => "/api/budget" },
   get_calendar: {
-    description: "月のカレンダー。日ごとの収支と予定(入る額は+、出る額は符号なし)",
+    description: "月のカレンダー。日ごとの収支と予定（金額は符号なしで kind で区別）",
     properties: { month },
     path: (a) => `/api/calendar${qs(a, ["month"])}`,
   },

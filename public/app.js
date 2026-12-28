@@ -212,6 +212,14 @@ function sheetBar(center, { form, save = "保存", back }) {
     form ? h("button", { type: "submit", class: "text strong", form }, save) : h("span"));
 }
 
+/** サブ画面の上の帯。左に「‹ 戻る」、中央に題、右に任意の操作を置く */
+function subBar(title, { back = "#/", right = null } = {}) {
+  return h("div", { class: "subbar" },
+    h("button", { type: "button", class: "back-btn", onclick: () => goBack(back) }, icon(GLYPH.back), "戻る"),
+    h("h1", {}, title),
+    h("div", { class: "subbar-right" }, right));
+}
+
 function cell(attrs, ...children) {
   return h(attrs?.href ? "a" : "div", { ...attrs, class: `cell${attrs?.class ? ` ${attrs.class}` : ""}` }, ...children);
 }
@@ -288,6 +296,10 @@ const keypad = (() => {
     onpointerdown: (ev) => ev.preventDefault(), onclick: () => press(k),
   }, label);
   const close = () => { const t = input; hide(); t?.blur(); };
+  // 次に選ぶ項目がある画面では OK を「次へ」にし、閉じたあとにその項目を開く
+  const ok = () => { const t = input; close(); t?.dispatchEvent(new Event("keypad-ok")); };
+  const okKey = h("button", { type: "button", class: "op ok", onpointerdown: (ev) => ev.preventDefault(), onclick: ok }, "OK");
+  const label = () => { okKey.textContent = input?.hasNext?.() ? "次へ" : "OK"; };
   const el = h("div", { class: "keypad", role: "group", "aria-label": "テンキー", onpointerdown: () => { touched = performance.now(); } },
     h("div", { class: "keypad-bar" },
       h("div", { class: "keypad-tax" }, exprEl,
@@ -297,19 +309,22 @@ const keypad = (() => {
       key("7"), key("8"), key("9"), key("/", "÷", "op"), key("AC", "AC", "op"),
       key("4"), key("5"), key("6"), key("*", "×", "op"), key("Del", "Del", "op del"),
       key("1"), key("2"), key("3"), key("-", "−", "op"),
-      h("button", { type: "button", class: "op ok", onpointerdown: (ev) => ev.preventDefault(), onclick: close }, "OK"),
+      okKey,
       key("0"), key("00", "00", "wide"), key("+", "+", "op")));
   const hide = () => {
     input = null;
-    document.body.classList.remove("keypad-open");
+    // 下の余白をすぐ詰めると、触れた行が指の下から動いて押せないことがあるので、少し待つ
+    setTimeout(() => { if (!input) document.body.classList.remove("keypad-open"); }, 350);
     el.classList.remove("open");
   };
   addEventListener("hashchange", close);
   // 欄からフォーカスが外れたまま開いているときは、テンキーと欄の外に触れたら閉じる
   document.addEventListener("pointerdown", (ev) => {
+    if (ev.target.closest?.("[data-keep-keypad]")) { touched = performance.now(); return; }
     if (input && !el.contains(ev.target) && ev.target !== input) close();
   }, true);
   return {
+    label,
     attach(target) {
       target.setAttribute("inputmode", "none");
       target.addEventListener("focus", () => {
@@ -317,6 +332,7 @@ const keypad = (() => {
         input = target;
         expr = String(parseNum(target.value) || "");
         exprEl.textContent = "";
+        label();
         document.body.classList.add("keypad-open");
         requestAnimationFrame(() => el.classList.add("open"));
       });
@@ -326,7 +342,7 @@ const keypad = (() => {
       });
       target.addEventListener("keydown", (ev) => {
         const k = { Backspace: "Del", Escape: "OK", Enter: "OK", "×": "*", "÷": "/" }[ev.key] ?? ev.key;
-        if (k === "OK") { ev.preventDefault(); close(); }
+        if (k === "OK") { ev.preventDefault(); if (ev.key === "Enter") ok(); else close(); }
         else if (/^[0-9]$/.test(k) || k in ops || k === "Del") { ev.preventDefault(); press(k); }
       });
     },
@@ -381,6 +397,8 @@ const GLYPH = {
   flag: "M5 21V4h12l-2.5 4L17 12H5",
   tag: "M3 12V4h8l10 10-8 8zM7.5 7.5h.01",
   eye: "M3 3l18 18M10.6 6.1A9.7 9.7 0 0 1 12 6c5 0 9 6 9 6a15 15 0 0 1-2.6 3.1M6.6 6.6C4.4 8 3 12 3 12s4 6 9 6a8.6 8.6 0 0 0 4.4-1.2",
+  split: "M4 6h16M4 12h10M4 18h6M16 14l4 4m0-4-4 4",
+  back: "M15 5l-7 7 7 7",
 };
 const BADGE = {
   "コンビニ": ["store", "#FF9F0A"], "食料品": ["cart", "#30D158"], "外食": ["fork", "#FF6B3D"], "買い物": ["bag", "#AC8E68"],
@@ -434,20 +452,23 @@ async function home() {
 
   const todos = [
     // その日が来た予定。開くと中身が入った記録の画面になり、確かめて記録する
-    ...duePlans.map((p) => [`#/new?planned=${p.id}`, `${dayLabel(p.date)}の予定${p.payee ? `「${p.payee}」` : ""}`, num(p.amount), "flag", "#FF9F0A"]),
+    ...duePlans.map((p) => [`#/new?planned=${p.id}`, `${dayLabel(p.date)}の予定${p.payee ? `「${p.payee}」` : ""}`, num(p.amount), "flag", "#FF9F0A", ""]),
     // 繰り返しが自動で記録した回。開くと記録の画面になり、保存すると確認済みになる
-    ...(counts.unconfirmed ?? []).map((e) => [`#/entry/${e.id}`, `${dayLabel(e.date)}の繰り返し${e.payee ? `「${e.payee}」` : ""}`, num(e.amount), "flag", "#FF9F0A"]),
-    counts.unsure && ["#/list?unsure=1", "自動分類されたカテゴリの確認", counts.unsure, "sparkle", "#BF5AF2"],
-    counts.provisional && ["#/list?provisional=1", "未照合のカード払い", counts.provisional, "card", "#5E5CE6"],
-    counts.advances && ["#/advances", "回収待ちの立て替え", counts.advances, "hand", "#FF9F0A"],
-    counts.duplicates && ["#/duplicates", "重複の可能性がある取引", counts.duplicates, "card", "#FF9F0A"],
+    ...(counts.unconfirmed ?? []).map((e) => [`#/entry/${e.id}`, `${dayLabel(e.date)}の繰り返し${e.payee ? `「${e.payee}」` : ""}`, num(e.amount), "flag", "#FF9F0A", ""]),
+    counts.unsure && ["#/list?unsure=1", "自動分類されたカテゴリの確認", `${counts.unsure}件`, "sparkle", "#BF5AF2", ""],
+    counts.provisional && ["#/list?provisional=1", "未照合のカード払い", `${counts.provisional}件`, "card", "#5E5CE6", ""],
+    counts.advances && ["#/advances", "回収待ちの立て替え", `${counts.advances}件`, "hand", "#FF9F0A", ""],
+    counts.duplicates && ["#/duplicates", "重複の可能性がある取引", `${counts.duplicates}件`, "card", "#FF9F0A", ""],
     // 引き落とし日を過ぎたのに引き落としの記録がない請求。使い始める前に払った分を記録したときなどに残る
     ...(b.past_due_bills ?? []).map((x) => [`#/account/${x.account_id}`, `${x.name}（${Number(x.billing_month.slice(5))}月請求分）の引き落としが未記録です`,
-      num(x.amount), "card", "#FF453A"]),
+      minus(x.amount), "card", "#FF453A", "neg"]),
     ...b.loan_reminders.map((x) => [`#/account/${x.id}`, `${x.name}の返済期限：${dayLabel(x.due_date)}${x.days_left < 0 ? "（期限超過）" : x.days_left === 0 ? "（本日）" : `（あと${x.days_left}日）`}`,
-      num(x.balance), "percent", x.days_left < 0 ? "#FF453A" : "#FF9F0A"]),
-    ...b.overdue_checks.map((a) => [`#/check/${a.id}`, `${a.name}の残高照合`, 1, "wallet", "#30D158"]),
-    ...b.shortfalls.map((x) => [`#/account/${x.account_id}`, `${x.name}の残高が${dayLabel(x.date)}の引き落としに足りない額`, num(x.short), "bolt", "#FF453A"]),
+      num(x.balance), "percent", x.days_left < 0 ? "#FF453A" : "#FF9F0A", x.days_left < 0 ? "neg" : ""]),
+    ...b.overdue_checks.map((a) => {
+      const days = a.last_checked ? Math.round((Date.parse(`${today()}T00:00:00Z`) - Date.parse(`${a.last_checked}T00:00:00Z`)) / 86400e3) : null;
+      return [`#/check/${a.id}`, `${a.name}の残高照合`, days !== null ? `${days}日経過` : "未照合", "wallet", "#30D158", ""];
+    }),
+    ...b.shortfalls.map((x) => [`#/account/${x.account_id}`, `${x.name}の残高が${dayLabel(x.date)}の引き落としに足りません`, minus(x.short), "bolt", "#FF453A", "neg"]),
   ].filter(Boolean);
 
   const sum = (items) => items.reduce((t, x) => t + x.amount, 0);
@@ -455,22 +476,10 @@ async function home() {
     h("span", { class: "grow" }, h("span", {}, label),
       date ? h("span", { class: "detail" }, [dayLabel(date), note].filter(Boolean).join("・")) : null),
     h("span", { class: "amount" }, amount));
-  const flowPart = (label, total, rows) => rows.length === 0
-    ? h("div", { class: "cell" }, h("span", { class: "grow" }, label), h("span", { class: "amount" }, total))
-    : h("details", { class: "fold" }, h("summary", { class: "cell" }, h("span", { class: "grow" }, label), h("span", { class: "amount" }, total)), rows);
   const weekday = "日月火水木金土"[new Date(`${today()}T00:00:00Z`).getUTCDay()];
-  const legend = (n, label, amount) => h("div", { class: "cell" },
-    h("span", { class: "legend grow" }, n.startsWith("stripe") ? h("span", { class: `swatch ${n}` }) : h("span", { class: "swatch", style: `background:var(${n})` }), label),
-    h("span", { class: "amount" }, num(amount)));
-  // 未払いと返済は、押すとどのカードや借入のいくらが、いつ落ちるかを開く
-  const foldLegend = (n, label, amount, rows) => {
-    if (!rows.length) return legend(n, label, amount);
-    const head = legend(n, label, amount);
-    return h("details", { class: "fold" }, h("summary", { class: "cell" }, ...head.childNodes), rows);
-  };
   const dueRow = (name, date, note, amount, href) => cell({ class: "sub", href },
     h("span", { class: "grow" }, h("span", {}, name), date || note ? h("span", { class: "detail" }, date ? dayLabel(date) : note) : null),
-    h("span", { class: "amount" }, num(-amount)));
+    h("span", { class: "amount" }, minus(amount)));
 
   // 見込みの内訳。収入予定と支払予定の数字を押すと、その中身を下に開く。もう一度押すと閉じる
   const flowPanel = h("div", { class: "flow-panel", hidden: true });
@@ -490,63 +499,67 @@ async function home() {
     return el;
   };
 
-  // 実質残高の比べ図。上に手元資金、下に負債(カードの未払いと借入)を同じ尺度の棒で並べ、長さの差で足りるかを見せる
+  // 実質残高は、手元資金からカードの未払い、後払い、借入をすべて引いた額。純資産はそこにその他の資産を足す
   const owed = b.card_unpaid + (b.bnpl_due ?? 0) + b.loan_due;
   const liquid = b.liquid_total ?? b.available_cash + owed;
-  // 実質残高は、手元資金からカードの未払いと借入を引いた額。図は付けず、引き算の行だけを並べる
   const net = b.available_cash;
-  const step = () => null;
-  const wfRow = (label, amount, bar, rows, amountClass = "") => {
-    const head = [h("div", { class: "wf-line" }, h("span", { class: "grow" }, label), h("span", { class: `amount ${amountClass}` }, amount)), bar];
-    return rows?.length
-      ? h("details", { class: "fold wf-row" }, h("summary", { class: "wf-head" }, head), h("div", { class: "wf-detail" }, rows))
-      : h("div", { class: "wf-row" }, h("div", { class: "wf-head" }, head));
-  };
-  const afterCard = liquid - b.card_unpaid;
-  const waterfall = h("div", { class: "waterfall" },
-    wfRow("手元資金", num(liquid), step("wf-liquid", 0, liquid)),
-    wfRow("カードの未払い", minus(b.card_unpaid), step("wf-card", liquid, afterCard),
-      b.card_dues.map((x) => dueRow(x.name, x.date, x.date ? null : x.billing_month ? `${Number(x.billing_month.slice(5))}月請求` : "請求月未定", x.amount, `#/account/${x.account_id}`))),
-    b.bnpl_due ? wfRow("後払いの残高", minus(b.bnpl_due), null, b.loan_dues.filter((x) => x.kind === "bnpl").map((x) => dueRow(x.name, x.date, null, x.amount, `#/account/${x.account_id}`))) : null,
-    b.loan_due ? wfRow("借入の残高", minus(b.loan_due), null, b.loan_dues.filter((x) => x.kind !== "bnpl").map((x) => dueRow(x.name, x.date, null, x.amount, `#/account/${x.account_id}`))) : null,
-    wfRow(h("b", {}, "実質残高"), h("b", {}, num(net)), step(net < 0 ? "wf-net neg" : "wf-net", 0, net), null, net < 0 ? "neg" : ""));
+  const foldRows = (label, amount, rows) => rows?.length
+    ? h("details", { class: "fold" },
+      h("summary", { class: "cell" }, h("span", { class: "grow" }, label), h("span", { class: "amount" }, amount)),
+      rows)
+    : h("div", { class: "cell" }, h("span", { class: "grow" }, label), h("span", { class: "amount" }, amount));
 
   const groupSum = (as) => as.reduce((s, a) => s + a.balance, 0);
 
   return [
     // 道具と設定はタブに置かず、右上の歯車から開く
-    h("div", { class: "row home-top" },
-      h("span", { class: "overline" }, `${Number(today().slice(5, 7))}月${Number(today().slice(8))}日 ${weekday}曜日`,
-        // 本番の写しで試すプレビューでは、本番と見分けられるよう印を付ける
-        location.hostname.startsWith("kakeibo-preview.") ? h("span", { class: "pill", style: "margin-left:8px" }, "プレビュー") : null),
-      h("a", { class: "icon gear", href: "#/accounts", "aria-label": "資産と設定" }, icon(GEAR))),
+    h("div", { class: "home-top" },
+      h("div", {},
+        h("span", { class: "overline" }, `${Number(today().slice(5, 7))}月${Number(today().slice(8))}日(${weekday})`,
+          location.hostname.startsWith("kakeibo-preview.") ? h("span", { class: "pill", style: "margin-left:8px" }, "プレビュー") : null),
+        h("h1", {}, "ホーム")),
+      h("a", { class: "gear", href: "#/accounts", "aria-label": "資産と設定" }, icon(GEAR))),
     // 主役は今月末の手元資金の見込み。今の手元に入る予定を足し、出る予定を引いた額
     h("section", { class: "hero-block" },
       h("span", { class: "hero-label" }, `${Number(m.month.slice(5))}月末残高見込み`),
       h("span", { class: `hero${m.projected_liquid < 0 ? " neg" : ""}` }, yenBig(m.projected_liquid)),
       h("div", { class: "stats" },
-        stat("now", "手元資金", num(m.current_liquid)),
+        stat("now", "今の残高", num(m.current_liquid)),
         stat("income", "収入予定", h("span", { class: "inc" }, plus(sum(m.income)))),
         stat("expenses", "支払予定", minus(sum(m.expenses)))),
-      flowPanel,
-      b.non_liquid_total ? h("div", { class: "hero-note" }, h("span", {}, "その他の資産"), h("span", {}, num(b.non_liquid_total))) : null),
-    // 実質残高は、いま手元にあるお金から、カードの未払い(分割の残りの回も)と借入をすべて引いた額。純資産はそこに別枠の資産を足す
-    h("section", { class: "card net-card" },
-      // 手元資金、カードの未払い、借入、実質残高の順に引き算の形で並べる
-      waterfall,
-      h("div", { class: "group budget", style: "padding-left:0;border-radius:0;background:none" },
-        b.non_liquid_total ? legend("--tint-3", "その他の資産", b.non_liquid_total) : null,
+      flowPanel),
+    // 実質残高と純資産を1つの計算グループにまとめ、重複と装飾の残骸をなくす
+    h("section", { class: "block" },
+      h("h2", { class: "block-head" }, h("span", {}, b.non_liquid_total ? "実質残高と純資産" : "実質残高")),
+      h("div", { class: "group ledger-rows" },
+        h("div", { class: "cell" },
+          h("span", { class: "grow" }, h("b", {}, "実質残高"), h("span", { class: "detail" }, "未払い・後払い・借入を差し引いた額")),
+          h("b", { class: `amount lg${net < 0 ? " neg" : ""}` }, yen(net))),
+        h("div", { class: "cell" }, h("span", { class: "grow" }, "手元資金"), h("span", { class: "amount" }, num(liquid))),
+        foldRows("カードの未払い", minus(b.card_unpaid),
+          b.card_dues.map((x) => dueRow(x.name, x.date, x.date ? null : x.billing_month ? `${Number(x.billing_month.slice(5))}月請求` : "請求月未定", x.amount, `#/account/${x.account_id}`))),
+        b.bnpl_due ? foldRows("後払いの残高", minus(b.bnpl_due),
+          b.loan_dues.filter((x) => x.kind === "bnpl").map((x) => dueRow(x.name, x.date, null, x.amount, `#/account/${x.account_id}`))) : null,
+        b.loan_due ? foldRows("借入の残高", minus(b.loan_due),
+          b.loan_dues.filter((x) => x.kind !== "bnpl").map((x) => dueRow(x.name, x.date, null, x.amount, `#/account/${x.account_id}`))) : null,
+        b.non_liquid_total ? h("div", { class: "cell divider-top" }, h("span", { class: "grow" }, "その他の資産"), h("span", { class: "amount" }, num(b.non_liquid_total))) : null,
         // その他の資産がなければ純資産は実質残高と同額になるので、重ねて出さない
-        b.non_liquid_total ? h("div", { class: "cell" }, h("span", { class: "grow" }, "純資産"), h("b", { class: `amount${b.net_assets < 0 ? " neg" : ""}` }, num(b.net_assets))) : null)),
+        b.non_liquid_total ? h("div", { class: "cell" },
+          h("span", { class: "grow" }, h("b", {}, "純資産")),
+          h("b", { class: `amount${b.net_assets < 0 ? " neg" : ""}` }, num(b.net_assets))) : null)),
     todos.length ? h("section", { class: "block" },
-      h("h2", { class: "block-head" }, h("span", {}, "確認すること"), h("span", { class: "count" }, todos.length)),
-      h("div", { class: "todo-grid" }, todos.map(([href, label, n, glyph, color]) =>
+      h("h2", { class: "block-head" }, h("span", {}, "確認すること"), h("span", { class: "count" }, `${todos.length}件`)),
+      h("div", { class: "todo-grid" }, todos.map(([href, label, n, glyph, color, cls]) =>
         // 長い文は2列ぶんの幅に広げ、省略せず全文を出す
-        h("a", { class: `todo${label.length > 18 ? " wide" : ""}`, href }, badge(null, glyph, color), h("span", { class: "todo-label" }, label), h("span", { class: "todo-n" }, n))))) : null,
-    // 資産は残高だけを並べる。見出しの右にまとまりの合計を出す。並べ替えや追加は設定で行う
-    assetGroups(b).map(([title, as]) => h("section", { class: "block" },
-      h("h2", { class: "block-head" }, h("span", {}, title), h("span", { class: "sum" }, num(groupSum(as)))),
-      h("div", { class: "group" }, as.map(assetCell)))),
+        h("a", { class: `todo${label.length > 18 ? " wide" : ""}`, href }, badge(null, glyph, color), h("span", { class: "todo-label" }, label), h("span", { class: `todo-n${cls ? ` ${cls}` : ""}` }, n))))) : null,
+    // ホームでは口座をまとまりごとの要約行で出し、押すと開ける。並べ替えや追加は「すべて見る」先で行う
+    h("section", { class: "block" },
+      h("h2", { class: "block-head" }, h("span", {}, "口座・カード"), h("a", { class: "head-link", href: "#/accounts" }, "すべて見る")),
+      h("div", { class: "group" }, assetGroups(b).map(([title, as]) => h("details", { class: "fold" },
+        h("summary", { class: "cell" },
+          h("span", { class: "grow" }, h("span", {}, title), h("span", { class: "detail" }, `${as.length}件`)),
+          h("span", { class: "amount" }, num(groupSum(as)))),
+        h("div", { class: "fold-inner" }, as.map(assetCell)))))),
   ];
 }
 
@@ -598,28 +611,49 @@ async function budgetView() {
 
   return [
     h("section", { class: "hero-block" },
-      h("span", { class: "hero-label" }, `${Number(b.month.slice(5))}月末残高見込み`), hero),
-    h("div", { class: "card", style: "padding-top:4px;padding-bottom:4px" },
-      h("div", { class: "group budget", style: "padding-left:0;border-radius:0" },
+      h("span", { class: "hero-label" }, `${Number(b.month.slice(5))}月に使える額`), hero),
+    h("div", { class: "group ledger-rows" },
       h("div", { class: "cell" }, h("span", { class: "grow" }, "月初残高"), h("span", { class: "amount" }, num(b.opening_liquid))),
       part("収入予定", plus(sum(b.income)), b.income.map((x) => item(phrase(x.label), x.date, h("span", { class: "inc" }, plus(x.amount)), null, planHref(x)))),
       part("支払予定", minus(sum(b.expenses)), b.expenses.map((x) => item(phrase(x.label), x.date, minus(x.amount), pendingNote(x), planHref(x)))),
-      h("label", { class: "cell field" }, h("span", { class: "grow" }, "貯金に回す金額"), h("span", { class: "minus" }, "−"), buffer))),
+      h("div", { class: "cell divider-top" },
+        h("span", { class: "grow" }, h("b", {}, `${Number(b.month.slice(5))}月末残高見込み`)),
+        h("b", { class: `amount${b.projected_liquid < 0 ? " neg" : ""}` }, num(b.projected_liquid))),
+      h("label", { class: "cell field" }, h("span", { class: "grow" }, "貯金に回す金額"), h("span", { class: "minus" }, "−"), buffer)),
   ];
 }
 
 // ---- 予定 ----
 
-/** 先の予定を1か所に集める。来月末の見込みの式の下に、繰り返し、一度きりの予定、分割払いを並べる */
+/** 先の予定を1か所に集める。来月に使える額の式の下に、繰り返し、一度きりの予定、分割払いを並べる */
 async function planView() {
   const [budget, plans] = await Promise.all([budgetView(), recurringView()]);
   const [heroBlock, card] = budget;
-  // 予定のタブでは、入る予定と出る予定を開いたまま見せる
-  for (const d of card.querySelectorAll("details.fold")) d.open = true;
   const [, ...rest] = plans;
+  const popover = h("div", { class: "popover", hidden: true, role: "menu" },
+    h("a", { href: "#/recurring/new", role: "menuitem", onclick: () => { popover.hidden = true; } },
+      badge(null, "repeat", "#0071B2"), "繰り返しを追加"),
+    h("a", { href: "#/new?plan=1", role: "menuitem", onclick: () => { popover.hidden = true; } },
+      badge(null, "flag", "#FF9500"), "一度きりの予定を追加"));
+  const addBtn = h("button", {
+    type: "button", class: "round-icon", "aria-label": "予定を追加", "aria-expanded": "false",
+    onclick: (ev) => {
+      ev.stopPropagation();
+      const open = popover.hidden;
+      popover.hidden = !open;
+      addBtn.setAttribute("aria-expanded", String(open));
+    },
+  }, icon("M12 5v14M5 12h14"));
+  document.addEventListener("click", (ev) => {
+    if (!popover.isConnected || popover.hidden) return;
+    if (!popover.contains(ev.target) && ev.target !== addBtn) {
+      popover.hidden = true;
+      addBtn.setAttribute("aria-expanded", "false");
+    }
+  });
   return [
-    h("div", { class: "navrow" }, h("h1", {}, "予定"),
-      h("div", {}, h("a", { class: "icon", href: "#/recurring/new", "aria-label": "繰り返しを追加" }, icon("M12 5v14M5 12h14")))),
+    h("div", { class: "navrow" }, h("h1", {}, "予定"), h("div", {}, addBtn)),
+    popover,
     heroBlock,
     card,
     rest,
@@ -640,7 +674,7 @@ function categorySelect(attrs, list, type, selected, blank) {
   sel.addEventListener("change", async () => {
     if (sel.value !== NEW_CATEGORY) { last = sel.value; return; }
     const name = prompt("新しいカテゴリ名を入力してください")?.trim();
-    if (!name) { sel.value = last; return; }
+    if (!name) { sel.value = last; sel.dispatchEvent(new Event("change")); return; }
     try {
       const a = await api("POST", "/api/accounts", { name, type });
       accountsCache = null;
@@ -649,9 +683,148 @@ function categorySelect(attrs, list, type, selected, blank) {
       sel.value = String(a.id);
       last = sel.value;
       sel.dispatchEvent(new Event("change"));
-    } catch (e) { toast(e.message); sel.value = last; }
+    } catch (e) { toast(e.message); sel.value = last; sel.dispatchEvent(new Event("change")); }
   });
   return sel;
+}
+
+/** 画面の下から出る選択の板。テンキーと同じ場所に出し、選んだら閉じる */
+const picker = (() => {
+  let row = null;
+  const el = h("div", { class: "keypad picker", role: "group" });
+  const close = () => {
+    if (!row) return;
+    row.button.setAttribute("aria-expanded", "false");
+    if (el.contains(document.activeElement)) row.button.focus({ preventScroll: true });
+    row = null;
+    el.classList.remove("open");
+    setTimeout(() => { if (!row) document.body.classList.remove("picker-open"); }, 350);
+  };
+  const open = (next) => {
+    if (row === next) { close(); return; }
+    row?.button.setAttribute("aria-expanded", "false");
+    row = next;
+    if (!el.isConnected) document.body.append(el);
+    document.activeElement?.blur?.();
+    el.setAttribute("aria-label", next.title);
+    fill(el, h("div", { class: "picker-head" }, h("span", {}, next.title),
+      h("button", { type: "button", class: "text", onclick: close }, "閉じる")), next.panel());
+    el.scrollTop = 0;
+    next.button.setAttribute("aria-expanded", "true");
+    document.body.classList.add("picker-open");
+    requestAnimationFrame(() => {
+      el.classList.add("open");
+      next.button.scrollIntoView({ block: "nearest" });
+    });
+  };
+  addEventListener("hashchange", close);
+  document.addEventListener("keydown", (ev) => { if (row && ev.key === "Escape") { ev.preventDefault(); close(); } });
+  document.addEventListener("pointerdown", (ev) => {
+    if (row && !el.contains(ev.target) && !ev.target.closest?.(".prow")) close();
+  }, true);
+  return { open, close };
+})();
+
+/** 押すと下に選択の板が出る行。value() は右に出す中身、panel() は板の中身を返す */
+function pickRow(title, control, { value, panel, disabled }) {
+  const shown = h("span", { class: "prow-value" });
+  const note = h("span", { class: "prow-note", hidden: true });
+  const row = { title, control, note, panel };
+  row.button = h("button", { type: "button", class: "prow-button", "aria-expanded": "false", disabled, onclick: () => picker.open(row) },
+    h("span", { class: "caption" }, title), h("span", { class: "prow-right" }, shown, note));
+  row.el = h("div", { class: "cell prow" }, control, row.button);
+  row.paint = () => {
+    const v = value();
+    shown.classList.toggle("unset", !v);
+    fill(shown, v ?? "未選択");
+  };
+  control.addEventListener("change", row.paint);
+  row.paint();
+  return row;
+}
+
+/** select の選択肢をタイルで選ぶ行。値は隠した select が持つ。mark はタイルの印を返す */
+function selectRow(title, select, { grid = false, mark, tag, disabled, onpick }) {
+  select.classList.add("store");
+  select.disabled = !!disabled;
+  const choose = (value) => {
+    picker.close();
+    select.value = value;
+    select.dispatchEvent(new Event("change"));
+    if (value !== NEW_CATEGORY) onpick?.();
+  };
+  const tile = (o) => h("button", { type: "button", class: "tile", "aria-pressed": String(o.value === select.value), onclick: () => choose(o.value) },
+    o.value === NEW_CATEGORY ? badge("+", "plus", "#8E8E93") : mark(o), h("span", { class: "tile-name" }, o.value === NEW_CATEGORY ? "追加" : o.textContent));
+  const tiles = (opts) => h("div", { class: `tiles${grid ? " grid" : ""}` }, opts.filter((o) => o.value).map(tile));
+  return pickRow(title, select, {
+    disabled,
+    value: () => {
+      const o = select.selectedOptions[0];
+      return o?.value && o.value !== NEW_CATEGORY ? [tag?.() ? h("span", { class: "auto-tag" }, tag()) : null, mark(o), h("span", {}, o.textContent)] : null;
+    },
+    panel: () => {
+      const parts = [...select.querySelectorAll("optgroup")];
+      return h("div", { class: "picker-body" }, parts.length > 1
+        ? parts.map((g) => [h("span", { class: "picker-section" }, g.label), tiles([...g.children])])
+        : tiles([...select.options]));
+    },
+  });
+}
+
+/** 日付を月のカレンダーから選ぶ行 */
+function dateRow(input, disabled) {
+  input.classList.add("store");
+  input.disabled = !!disabled;
+  const shift = (n) => new Date(Date.parse(`${today()}T00:00:00Z`) + n * 86400e3).toISOString().slice(0, 10);
+  const near = () => ({ [today()]: "今日", [shift(-1)]: "昨日", [shift(1)]: "明日" })[input.value];
+  const choose = (d) => { picker.close(); input.value = d; input.dispatchEvent(new Event("change")); };
+  const calendar = (host, month) => {
+    const first = new Date(`${month}-01T00:00:00Z`);
+    const days = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate();
+    fill(host,
+      h("div", { class: "pcal-head" },
+        h("button", { type: "button", class: "icon", "aria-label": "前の月", onclick: () => calendar(host, addMonths(month, -1)) }, icon("M15 5l-7 7 7 7")),
+        h("span", {}, monthLabel(month)),
+        h("button", { type: "button", class: "icon", "aria-label": "次の月", onclick: () => calendar(host, addMonths(month, 1)) }, icon("M9 5l7 7-7 7"))),
+      h("div", { class: "pcal" },
+        [..."日月火水木金土"].map((w) => h("span", { class: "pcal-week", "aria-hidden": "true" }, w)),
+        Array.from({ length: first.getUTCDay() }, () => h("span")),
+        Array.from({ length: days }, (_, i) => {
+          const d = `${month}-${String(i + 1).padStart(2, "0")}`;
+          return h("button", { type: "button", class: `pcal-day${d === today() ? " today" : ""}`, "aria-label": dayLabel(d), "aria-pressed": String(d === input.value), onclick: () => choose(d) }, i + 1);
+        })));
+    return host;
+  };
+  return pickRow("日付", input, {
+    disabled,
+    value: () => (input.value ? [near() ? h("span", { class: "prow-near" }, near()) : null, h("span", {}, input.value.slice(0, 4) === today().slice(0, 4) ? dayLabel(input.value) : `${input.value.slice(0, 4)}年${dayLabel(input.value)}`)] : null),
+    panel: () => calendar(h("div", { class: "picker-body" }), (input.value || today()).slice(0, 7)),
+  });
+}
+
+// 店名の候補に使う最近の記録。手で登録したものだけを使う
+let recentCache = null;
+async function recentPayees() {
+  if (!recentCache || Date.now() - recentCache.at > 5 * 60e3) {
+    const entries = await api("GET", "/api/entries?limit=150");
+    recentCache = { at: Date.now(), entries: entries.filter((e) => e.source === "manual" && e.payee && !e.installment) };
+  }
+  return recentCache.entries;
+}
+
+/** 店名ごとに直近のカテゴリと口座をまとめ、登録の多い順に並べる */
+function payeeHistory(entries, kind) {
+  const found = new Map();
+  for (const e of entries) {
+    if (e.kind !== kind) continue;
+    const seen = found.get(e.payee);
+    if (seen) { seen.count++; continue; }
+    const cats = e.lines.filter((l) => l.type === kind);
+    const side = e.lines.find((l) => (l.type === "asset" || l.type === "liability") && (kind === "income" ? l.amount > 0 : l.amount < 0));
+    // 品目で分けた支出は、カテゴリを1つに決められない
+    found.set(e.payee, { payee: e.payee, category_id: cats.length === 1 ? cats[0].account_id : null, account_id: side?.account_id ?? null, count: 1 });
+  }
+  return [...found.values()].sort((a, b) => b.count - a.count);
 }
 
 /** 写真を長い辺 1600px までに縮め、JPEG にする。送る量とAIの読み込みを減らすため */
@@ -718,13 +891,20 @@ async function entryForm(existing, opts = {}) {
   const render = () => {
     const seg = h("div", { class: "seg", role: "group", "aria-label": "種類" },
       [["expense", "支出"], ["income", "収入"], ["transfer", "振替"]].map(([k, label]) =>
-        h("button", { type: "button", "aria-pressed": String(kind === k), onclick: () => { init.amount = amount.value; kind = k; items = []; render(); } }, label)));
+        h("button", { type: "button", "aria-pressed": String(kind === k), onclick: () => {
+          // 種類を変えても、入れた内容は残す
+          init.amount = amount.value;
+          for (const name of ["date", "payee", "memo"]) if (form.elements[name]) init[name] = form.elements[name].value;
+          kind = k;
+          items = [];
+          picker.close();
+          render();
+        } }, label)));
     const camera = h("input", { type: "file", accept: "image/*", capture: "environment", hidden: true });
     const itemsBox = h("div", { class: "stack", hidden: true });
     const amount = moneyInput({ name: "amount", class: "amount", "data-num": "", required: true, value: init.amount, disabled: locked, "aria-label": "金額" });
     const status = statusLine();
     let busy = false;
-    let aiNote = false;
     // AIが出したカテゴリ。保存の前に変えたら、店とカテゴリの組を覚えさせる
     let aiGuess = null;
     // カードで払う、またはカードからチャージするときは、銀行から落ちる日を添える
@@ -736,12 +916,11 @@ async function entryForm(existing, opts = {}) {
       interestTouched = false;
       fitInterest();
     } }, h("span", { class: "grow" }, "全額返済"), h("span", { class: "value" }));
-    const dueRow = h("div", { class: "cell", hidden: true }, h("span", { class: "grow", style: "white-space:nowrap;flex-shrink:0" }, "引き落とし予定"),
-      h("span", { class: "value", style: "white-space:normal;text-align:right;justify-content:flex-end;flex-wrap:wrap" }));
     const showDue = async () => {
       const card = list.find((a) => a.id === Number(form.elements.from_account_id?.value) && a.kind === "card");
       const date = form.elements.date.value;
-      dueRow.hidden = true;
+      if (!payRow) return;
+      payRow.note.hidden = true;
       // 分割払いの購入は一度に引き落とされないので、引き落とし予定は回ごとに分割払いの画面で出す
       if (!card || !date || inst?.number === 0) return;
       // 保存してある取引は請求月が決まっているので、利用日ではなく請求月から出す(分割払いの回など)
@@ -750,8 +929,8 @@ async function entryForm(existing, opts = {}) {
         const d = await api("GET", `/api/accounts/${card.id}/due?date=${date}${saved ? `&month=${existing.billing_month}` : ""}`);
         if (!d.date || form.elements.from_account_id.value !== String(card.id) || form.elements.date.value !== date) return;
         const bank = list.find((a) => a.id === d.payment_account_id);
-        dueRow.lastChild.textContent = `${dayLabel(d.date)}${bank ? `　${bank.name}` : ""}`;
-        dueRow.hidden = false;
+        payRow.note.textContent = `${dayLabel(d.date)}に${bank ? `${bank.name}から` : ""}引き落とし`;
+        payRow.note.hidden = false;
       } catch { /* 出せなくても記録はできる */ }
     };
     // 先の日付で新しく入れるときは、予定にしてその日に確かめられる
@@ -778,25 +957,113 @@ async function entryForm(existing, opts = {}) {
       && list.find((a) => a.id === init.from_account_id)?.kind === "card";
     // 二重に記録した取引は、あとから1件にまとめられる。分割払いの回はまとめない
     const canMerge = existing && !inst && ["expense", "income", "transfer"].includes(existing.kind);
+    // 選択の行。店名からカテゴリを推定したときは印を付け、手で選んだあとは上書きしない
+    const fresh = !existing && !src;
+    let autoTag = "";
+    let guessing = null;
+    const accountMark = (o) => badge(list.find((a) => a.id === Number(o.value))?.kind ?? "bank");
+    const advance = () => { const row = nextRow(); if (row) picker.open(row); };
+    const catRow = kind === "transfer" ? null : selectRow("カテゴリ",
+      categorySelect({ name: "category_id" }, kind === "expense" ? expense : income, kind, init.category_id, "未選択"),
+      { grid: true, mark: (o) => badge(o.textContent), tag: () => autoTag, disabled: !!inst, onpick: () => { autoTag = ""; catRow.paint(); if (fresh) advance(); } });
+    const sideRow = (title, name, opts, disabled) => selectRow(title, h("select", { name, "data-num": "" }, opts), { mark: accountMark, disabled, onpick: () => { if (fresh) advance(); } });
+    const payRow = kind === "expense" ? sideRow("支払方法", "from_account_id", sideOptions(payWith, init.from_account_id, "未選択"), locked)
+      : kind === "transfer" ? sideRow("振替元", "from_account_id", sideOptions(movable, init.from_account_id, "未選択")) : null;
+    const toRow = kind === "income" ? sideRow("入金先", "to_account_id", options(receiveTo, init.to_account_id, "未選択"))
+      : kind === "transfer" ? sideRow("振替先", "to_account_id", sideOptions(movable, init.to_account_id, "未選択")) : null;
+    toRow?.control.addEventListener("change", () => showInterest());
+    const required = [catRow, payRow, toRow].filter(Boolean);
+    const nextRow = () => required.find((r) => !r.el.hidden && !r.button.disabled && !r.control.value && !(r === catRow && guessing));
+    if (fresh) {
+      amount.hasNext = () => !!nextRow();
+      amount.addEventListener("keypad-ok", advance);
+    }
+
+    const payeeLabel = kind === "income" ? "収入元・内容" : "店名・内容";
+    const payee = kind === "transfer" ? null : h("input", { name: "payee", value: init.payee, autocomplete: "off", enterkeyhint: "done" });
+    let history = [];
+    const setAuto = (id, tag) => {
+      const select = catRow.control;
+      if (![...select.options].some((o) => o.value === String(id))) return false;
+      select.value = String(id);
+      autoTag = tag;
+      catRow.paint();
+      keypad.label();
+      return true;
+    };
+    const canGuess = () => fresh && catRow && !items.length && (!catRow.control.value || autoTag);
+    // 店名を入れ終えたら、前回の記録かAIからカテゴリを選んでおく
+    const guessCategory = () => {
+      const name = payee?.value.trim();
+      if (!name || !canGuess()) return guessing;
+      const known = history.find((p) => p.payee === name && p.category_id);
+      if (known && setAuto(known.category_id, "前回")) return null;
+      if (kind !== "expense") return null;
+      const run = (async () => {
+        catRow.el.classList.add("guessing");
+        try {
+          const guess = await api("POST", "/api/classify/one", { payee: name });
+          if (guessing !== run || payee.value.trim() !== name || !guess.category_id || !canGuess()) return;
+          const select = catRow.control;
+          if (![...select.options].some((o) => o.value === String(guess.category_id))) {
+            select.insertBefore(h("option", { value: guess.category_id }, guess.category_name), select.lastElementChild);
+          }
+          setAuto(guess.category_id, "AI");
+          aiGuess = guess.category_id;
+        } catch { /* 推定できなければ手で選ぶ */ } finally {
+          if (guessing === run) { guessing = null; catRow.el.classList.remove("guessing"); }
+        }
+      })();
+      guessing = run;
+      return run;
+    };
+    // 候補を押すと、店名と一緒に前回のカテゴリと口座も入る
+    const chips = h("div", { class: "payee-chips", hidden: true, "data-keep-keypad": "" });
+    const usePayee = (p) => {
+      payee.value = p.payee;
+      if (p.category_id && canGuess()) setAuto(p.category_id, "前回"); else guessCategory();
+      const row = payRow ?? toRow;
+      if (p.account_id && [...row.control.options].some((o) => o.value === String(p.account_id))) {
+        row.control.value = String(p.account_id);
+        row.control.dispatchEvent(new Event("change"));
+      }
+      keypad.label();
+      showChips();
+    };
+    const showChips = () => {
+      const q = payee.value.trim();
+      const exact = history.some((p) => p.payee === q);
+      const hits = history.filter((p) => !q || exact || p.payee.includes(q)).slice(0, 12);
+      fill(chips, hits.map((p) => h("button", { type: "button", "aria-pressed": String(p.payee === q), onpointerdown: (ev) => ev.preventDefault(), onclick: () => usePayee(p) }, p.payee)));
+      chips.hidden = !hits.length;
+    };
+    if (payee && fresh) {
+      payee.addEventListener("input", showChips);
+      payee.addEventListener("change", guessCategory);
+      payee.addEventListener("keydown", (ev) => { if (ev.key === "Enter" && !ev.isComposing) { ev.preventDefault(); payee.blur(); } });
+      const useHistory = () => { history = payeeHistory(recentCache.entries, kind); showChips(); };
+      if (recentCache) useHistory();
+      recentPayees().then(useHistory).catch(() => { /* 候補がなくても登録できる */ });
+    }
+
+    const day = dateRow(h("input", { name: "date", type: "date", value: init.date }), locked);
     const form = h("form", { id: "entry-form" },
       amountField(amount, kind === "expense" && !existing
         ? h("button", { type: "button", class: "icon", "aria-label": "レシートを読み取る", onclick: () => camera.click() }, icon(CAMERA)) : null),
       status.el,
       group(
-        field("日付", h("input", { name: "date", type: "date", value: init.date, required: true, disabled: locked })),
-        planToggle,
-        kind !== "transfer" ? field(kind === "income" ? "収入元・内容" : "店名・内容", h("input", { name: "payee", value: init.payee, autocomplete: "off" })) : null,
-        kind === "expense" ? field("支払方法", h("select", { name: "from_account_id", "data-num": "", required: true, disabled: locked }, sideOptions(payWith, init.from_account_id, "選択してください"))) : null,
-        countRow,
-        feeRow,
-        kind === "expense" ? field("カテゴリ", categorySelect({ name: "category_id" }, expense, "expense", init.category_id, existing ? null : "AIで自動分類")) : null,
-        kind === "income" ? field("入金先", h("select", { name: "to_account_id", "data-num": "", required: true }, options(receiveTo, init.to_account_id, "選択してください"))) : null,
-        kind === "income" ? field("カテゴリ", categorySelect({ name: "category_id", required: true }, income, "income", init.category_id)) : null,
-        kind === "transfer" ? field("振替元", h("select", { name: "from_account_id", "data-num": "", required: true }, sideOptions(movable, init.from_account_id, "選択してください"))) : null,
-        kind === "transfer" ? field("振替先", h("select", { name: "to_account_id", "data-num": "", required: true, onchange: () => showInterest() }, sideOptions(movable, init.to_account_id, "選択してください"))) : null,
+        payee ? field(payeeLabel, payee) : null,
+        payee ? chips : null,
+        catRow?.el,
+        payRow?.el,
+        toRow?.el,
         kind === "transfer" ? field("うち利息・手数料", moneyInput({ name: "interest", "data-num": "", value: init.interest, oninput: () => { interestTouched = true; } })) : null,
         kind === "transfer" ? payoffRow : null,
-        kind !== "income" ? dueRow : null,
+        day.el,
+        planToggle,
+        countRow,
+        feeRow),
+      group(
         inst ? cell({ href: `#/installment/${inst.id}` }, h("span", { class: "grow" }, "分割払い"), h("span", { class: "value" }, inst.number ? `${inst.number}/${inst.count}回` : `${inst.count}回払いで購入`)) : null,
         field("メモ", h("input", { name: "memo", value: init.memo }))),
       kind === "expense" ? itemsBox : null,
@@ -820,10 +1087,6 @@ async function entryForm(existing, opts = {}) {
       const button = box.querySelector('button[form="entry-form"]');
       if (button) button.disabled = value;
     };
-    // AIの判断を変えたら、案内は消す
-    form.elements.category_id?.addEventListener("change", () => {
-      if (aiNote && !busy) { aiNote = false; status.clear(); }
-    });
 
     // 借入への返済のときだけ、利息を分けて入れられる
     const showInterest = () => {
@@ -860,7 +1123,7 @@ async function entryForm(existing, opts = {}) {
     };
 
     const showItems = () => {
-      form.elements.category_id.closest("label").hidden = items.length > 0;
+      catRow.el.hidden = items.length > 0;
       itemsBox.hidden = items.length === 0;
       if (items.length === 0) { fill(itemsBox); return; }
       const sum = items.reduce((s, i) => s + i.amount, 0);
@@ -913,7 +1176,7 @@ async function entryForm(existing, opts = {}) {
           items.push({ name: "差額調整（値引き・端数など）", amount: total - sum, category_id: big.category_id, unclear: false });
         }
         form.elements.amount.value = total ? fmtNum(total) : "";
-        if (r.date) form.elements.date.value = r.date;
+        if (r.date) { form.elements.date.value = r.date; form.elements.date.dispatchEvent(new Event("change")); }
         if (r.store) form.elements.payee.value = r.store;
         showItems();
         const unclear = items.filter((i) => i.unclear).length;
@@ -951,33 +1214,20 @@ async function entryForm(existing, opts = {}) {
         data.items = items.map(({ name, amount, category_id, fromLines }) => ({ name: fromLines ? undefined : name, amount, category_id }));
         delete data.category_id;
       }
-      // カテゴリをAIに任せるなら、保存の前に判断を出して、その場で直せるようにする
-      if (!existing && kind === "expense" && !items.length && !data.category_id && data.payee) {
+      // カテゴリの推定が終わる前に保存を押したときは、終わるのを待ってそのまま保存する
+      let guessed = false;
+      if (fresh && kind === "expense" && !items.length && !data.category_id && data.payee) {
         setBusy(true);
-        status.show("AIがカテゴリを判定しています…");
-        try {
-          const guess = await api("POST", "/api/classify/one", { payee: data.payee });
-          if (!guess.category_id) {
-            setBusy(false);
-            status.show("AIで分類できませんでした。カテゴリを選択してください。", false);
-            return;
-          }
-          const select = form.elements.category_id;
-          if (![...select.options].some((o) => o.value === String(guess.category_id))) {
-            select.append(h("option", { value: guess.category_id }, guess.category_name));
-          }
-          select.value = String(guess.category_id);
-          aiGuess = guess.category_id;
-          setBusy(false);
-          aiNote = true;
-          status.show(`AIの分類結果：「${guess.category_name}」　異なる場合はカテゴリを変更して、もう一度保存してください。`, false);
-          return;
-        } catch (e) {
-          setBusy(false);
-          status.show("AIによる分類に失敗しました。カテゴリを選択して保存してください。", false);
-          toast(e.message);
-          return;
-        }
+        status.show("カテゴリを判定しています…");
+        await (guessing ?? guessCategory());
+        setBusy(false);
+        status.clear();
+        if (catRow.control.value) { data.category_id = Number(catRow.control.value); guessed = true; }
+      }
+      const missing = required.find((r) => !r.el.hidden && !r.control.value);
+      if (missing) {
+        if (missing.button.getAttribute("aria-expanded") !== "true") picker.open(missing);
+        return;
       }
       try {
         if (asPlan) {
@@ -994,8 +1244,9 @@ async function entryForm(existing, opts = {}) {
           if (aiGuess && data.category_id && data.category_id !== aiGuess) data.learn = true;
           if (data.from_account_id) store.set("lastPay", data.from_account_id);
           const told = (r) => {
+            recentCache = null;
             const cat = list.find((a) => a.id === r.category_id);
-            toast(r.installment_id ? `${count}回の分割払いにしました` : cat && !data.category_id && !data.items ? `「${cat.name}」として記録しました` : "記録しました");
+            toast(r.installment_id ? `${count}回の分割払いにしました` : cat && guessed ? `「${cat.name}」として記録しました` : "記録しました");
           };
           // 繰り返しも作るときは2つ目の送信で失敗すると記録が重なるので、待ってから戻る
           if (!repeat) { saveAhead(() => api("POST", "/api/entries", data), () => goBack("#/"), told); return; }
@@ -1068,7 +1319,12 @@ async function newEntry(params) {
   if (id) return entryForm(null, { confirm: await api("GET", `/api/planned/${id}`) });
   // カレンダーで日をダブルタップしたときは、その日付で開く
   const date = params?.get("date");
-  const opts = /^\d{4}-\d{2}-\d{2}$/.test(date ?? "") ? { date } : {};
+  let opts = /^\d{4}-\d{2}-\d{2}$/.test(date ?? "") ? { date } : {};
+  // 予定タブの「一度きりの予定を追加」から来たときは、翌日の予定として開く
+  if (params?.get("plan") === "1" && !opts.date) {
+    const next = new Date(Date.parse(`${today()}T00:00:00Z`) + 86400e3).toISOString().slice(0, 10);
+    opts = { date: next };
+  }
   // 借入の画面の「借りる」「返す」からは、振替で借入を入れた状態で開く
   if (params?.get("kind") === "transfer") Object.assign(opts, { kind: "transfer", from: Number(params.get("from")) || undefined, to: Number(params.get("to")) || undefined });
   return entryForm(null, opts);
@@ -1144,14 +1400,14 @@ async function duplicatesView() {
     } catch (err) { toast(err.message); }
   };
   return [
-    h("h1", {}, "重複の可能性がある取引"),
+    subBar("重複の確認", { back: "#/" }),
     pairs.length === 0 ? h("p", { class: "empty" }, "重複の可能性がある取引はありません") : pairs.map((p) => h("div", { class: "group" },
       cell({ href: `#/entry/${p.statement.id}`, class: "tall" },
         h("div", { class: "grow" }, h("span", {}, p.statement.payee || "（内容なし）"), h("span", { class: "detail" }, `${dayLabel(p.statement.date)}　${p.account_name}　明細`)),
-        h("span", { class: "value" }, num(p.amount))),
+        h("span", { class: "amount" }, num(p.amount))),
       cell({ href: `#/entry/${p.manual.id}`, class: "tall" },
         h("div", { class: "grow" }, h("span", {}, p.manual.payee || "（内容なし）"), h("span", { class: "detail" }, `${dayLabel(p.manual.date)}　${p.account_name}　${p.manual.provisional ? "仮" : "手入力"}`)),
-        h("span", { class: "value" }, num(p.amount))),
+        h("span", { class: "amount" }, num(p.amount))),
       h("button", { type: "button", class: "cell", onclick: () => merge(p) }, "統合する"),
       h("button", { type: "button", class: "cell", onclick: () => keepBoth(p) }, "別の取引として残す"))),
   ];
@@ -1300,9 +1556,10 @@ async function list(params) {
   const asList = params.get("view") === "list" || params.get("q") || params.get("provisional") || params.get("unsure") || params.get("category");
   if (!asList) return calendarView(params);
   const month = params.get("month") ?? thisMonth();
+  const scope = params.get("scope") === "all" ? "all" : "month";
   const qs = new URLSearchParams();
   if (params.get("provisional")) qs.set("provisional", "1");
-  else qs.set("month", month);
+  else if (scope !== "all") qs.set("month", month);
   if (params.get("q")) qs.set("q", params.get("q"));
   // 集計から来たときは、その月のそのカテゴリの取引だけを出す
   if (params.get("category")) qs.set("account_id", params.get("category"));
@@ -1316,12 +1573,21 @@ async function list(params) {
   let cursor = first.next_cursor;
   let loading = false;
 
+  const listUrl = (nextScope, qVal) => {
+    const u = new URLSearchParams({ view: "list", month });
+    if (nextScope === "all") u.set("scope", "all");
+    if (params.get("provisional")) u.set("provisional", "1");
+    if (qVal) u.set("q", qVal);
+    return `#/list?${u}`;
+  };
   const search = h("form", { role: "search" }, h("input", { name: "q", type: "search", placeholder: "店名・メモで検索", value: params.get("q") ?? "" }));
   search.addEventListener("submit", (ev) => {
     ev.preventDefault();
-    const q = search.elements.q.value.trim();
-    location.hash = `#/list?month=${month}${q ? `&q=${encodeURIComponent(q)}` : ""}`;
+    location.hash = listUrl(scope, search.elements.q.value.trim());
   });
+  const scopeChips = !params.get("provisional") && !params.get("category") ? h("div", { class: "scope-chips", role: "group", "aria-label": "検索対象" },
+    h("button", { type: "button", class: "chip", "aria-pressed": String(scope === "month"), onclick: () => { location.hash = listUrl("month", search.elements.q.value.trim()); } }, `この月（${Number(month.slice(5))}月）`),
+    h("button", { type: "button", class: "chip", "aria-pressed": String(scope === "all"), onclick: () => { location.hash = listUrl("all", search.elements.q.value.trim()); } }, "全期間")) : null;
 
   const body = h("div", { class: "stack" });
   const draw = () => {
@@ -1354,17 +1620,18 @@ async function list(params) {
   draw();
 
   if (params.get("provisional")) {
-    return [h("h1", { style: "font-size:28px;line-height:34px" }, "未照合のカード払い"),
+    return [subBar("未照合のカード払い", { back: "#/" }),
       h("a", { class: "button", href: "#/import" }, "カード明細を取り込む"), search, body];
   }
   if (params.get("category")) {
-    return [h("section", { class: "hero-block" },
-      h("span", { class: "hero-label" }, `${monthTitle(month)}の${params.get("name") ?? ""}`),
-      params.get("amount") ? h("span", { class: "title1" }, params.get("amount")) : null), body];
+    return [subBar(params.get("name") ?? "カテゴリ別", { back: `#/summary?month=${month}` }),
+      h("section", { class: "hero-block" },
+        h("span", { class: "hero-label" }, `${monthTitle(month)}の${params.get("name") ?? ""}`),
+        params.get("amount") ? h("span", { class: "title1" }, params.get("amount")) : null), body];
   }
-  const title = params.get("unsure") ? h("h1", { style: "font-size:28px;line-height:34px" }, "自動分類されたカテゴリ")
+  const title = params.get("unsure") ? subBar("自動分類されたカテゴリ", { back: "#/" })
     : listHead("list", month);
-  return [title, search, body];
+  return [title, search, scopeChips, body];
 }
 
 /** AIやキーワード表が決めたカテゴリを、店ごとにまとめて確かめる。直したい店だけカテゴリを変え、残りはそのまま確定する */
@@ -1372,7 +1639,7 @@ async function reviewCategories() {
   const [entries, list] = await Promise.all([api("GET", `/api/entries?month=${thisMonth()}`), accounts()]);
   const expense = byType(list, "expense").filter((a) => a.origin !== "system" || a.seed_key === "unknown");
   const unsure = entries.filter((e) => e.kind === "expense" && ["ai", "keyword", "none"].includes(e.category_source));
-  const title = h("h1", { style: "font-size:28px;line-height:34px" }, "自動分類されたカテゴリ");
+  const title = subBar("自動分類されたカテゴリ", { back: "#/" });
   if (unsure.length === 0) return [title, h("p", { class: "empty" }, "確認が必要な取引はありません")];
 
   const categoryOf = (e) => e.lines.find((l) => l.type === "expense")?.account_id;
@@ -1684,8 +1951,8 @@ async function summary(params) {
   const mode = params.get("view") ?? "month";
   const toggle = h("div", { class: "seg", role: "group", "aria-label": "期間" },
     h("button", { "aria-pressed": String(mode === "month"), onclick: () => { location.hash = `#/summary?month=${month}`; } }, "月"),
-    h("button", { "aria-pressed": String(mode === "year"), onclick: () => { location.hash = `#/summary?view=year&month=${month}`; } }, "年"));
-  toggle.style.width = "128px";
+    h("button", { "aria-pressed": String(mode === "year"), onclick: () => { location.hash = `#/summary?view=year&year=${month.slice(0, 4)}&month=${month}`; } }, "年"));
+  toggle.style.width = "120px";
   const from = swipe.from;
   swipe.from = 0;
   if (mode === "year") {
@@ -1744,9 +2011,8 @@ async function summary(params) {
             h("div", { class: "bar" }, h("div", { style: `width:${Math.max(0, (c.amount / max) * 100)}%;background:${badgeColor(c.name)}` })),
             h("span", { class: "cat-share" }, `${share(c.amount)}%`))))))),
     incomes.length ? [h("h2", { class: "block-head" }, "収入"), h("div", { class: "group" },
-      incomes.map((c) => cell({ href: catHref(c, plus(c.amount)) }, badge(c.name), h("span", { class: "grow" }, c.name), h("span", { class: "value inc" }, plus(c.amount)))))] : null,
-    !s.report && month < thisMonth() ? h("button", { class: "plain", onclick: makeReport }, "この月のまとめを作成する") : null,
-    h("div", { class: "group" }, cell({ href: `#/summary?view=year&month=${month}` }, h("span", { class: "grow" }, "年間の集計")))),
+      incomes.map((c) => cell({ href: catHref(c, plus(c.amount)) }, badge(c.name), h("span", { class: "grow" }, c.name), h("span", { class: "amount inc" }, plus(c.amount)))))] : null,
+    !s.report && month < thisMonth() ? h("button", { class: "plain", onclick: makeReport }, "この月のまとめを作成する") : null),
   ];
 }
 
@@ -1776,7 +2042,7 @@ async function yearView(params, from) {
       h("span", { style: "text-align:right" }, minus(m.expense)),
     ]))),
     cats.length ? [h("h2", { class: "block-head" }, "カテゴリ別"), h("div", { class: "group" },
-      cats.map((c) => cell({}, badge(c.name), h("span", { class: "grow" }, c.name), h("span", { class: "value" }, minus(c.amount)))))] : null,
+      cats.map((c) => cell({}, badge(c.name), h("span", { class: "grow" }, c.name), h("span", { class: "amount" }, minus(c.amount)))))] : null,
     // 年の始まりは一度決めれば変えないので、その他にしまう
     h("details", { class: "more" },
       h("summary", {}, "集計期間の設定"),
@@ -1849,13 +2115,13 @@ const assetCell = (a) => cell({ href: `#/account/${a.id}` },
   badge(a.kind),
   h("span", { class: "grow" }, phrase(a.name)),
   a.check_overdue ? h("span", { class: "pill" }, "残高照合") : null,
-  h("span", { class: "value" }, num(a.balance)));
+  h("span", { class: "amount" }, num(a.balance)));
 
 async function accountsView(params) {
   const [b, list] = await Promise.all([api("GET", "/api/balances"), accounts(true)]);
   const hidden = list.filter((a) => (a.type === "asset" || a.type === "liability") && a.archived && !a.merged_into_id);
   if (params?.get("hidden")) {
-    return [h("h1", {}, "非表示の口座・カード"),
+    return [subBar("非表示の口座・カード", { back: "#/accounts" }),
       hidden.length ? h("div", { class: "group" }, hidden.map((a) => cell({ href: `#/account/${a.id}` }, h("span", { class: "grow" }, a.name), h("span", { class: "value" }, KIND_LABEL[a.kind]))))
         : h("p", { class: "empty" }, "非表示の項目はありません")];
   }
@@ -1865,42 +2131,47 @@ async function accountsView(params) {
   if (params?.get("reorder")) {
     const parts = groups.map(([title, as]) => [title, reorderGroup(as, (a) => a.name)]);
     return [
-      h("div", { class: "navrow" }, h("h1", {}, "並べ替え"),
-        h("div", {}, h("button", { class: "text", onclick: async () => {
+      subBar("並べ替え", {
+        back: "#/accounts",
+        right: h("button", { class: "text", onclick: async () => {
           const ids = parts.flatMap(([, p]) => p.save());
           try {
             await api("POST", "/api/accounts/order", { ids });
             accountsCache = null;
             location.hash = "#/accounts";
           } catch (e) { toast(e.message); }
-        } }, "完了"))),
+        } }, "完了"),
+      }),
       parts.map(([title, p]) => [h("span", { class: "section-head" }, title), p.group]),
     ];
   }
 
   return [
-    h("div", { class: "navrow" }, h("h1", {}, "資産と設定"),
-      h("div", {},
+    subBar("資産と設定", {
+      back: "#/",
+      right: [
         h("a", { class: "text", href: "#/accounts?reorder=1" }, "並べ替え"),
-        h("a", { class: "icon", href: "#/accounts/new", "aria-label": "追加" }, icon("M12 5v14M5 12h14")))),
+        h("a", { class: "icon", href: "#/accounts/new", "aria-label": "追加" }, icon("M12 5v14M5 12h14")),
+      ],
+    }),
     ...groups.map(([title, as]) => [
-      h("span", { class: "section-head" }, title),
+      h("h2", { class: "block-head" }, h("span", {}, title), h("span", { class: "sum" }, num(sum(as)))),
       h("div", { class: "group" }, as.map(assetCell)),
     ]),
-    h("span", { class: "section-head" }, "合計"),
+    h("h2", { class: "block-head" }, h("span", {}, "合計")),
+    h("div", { class: "group ledger-rows" },
+      cell({}, h("span", { class: "grow" }, "資産"), h("span", { class: "amount" }, num(b.assets))),
+      cell({}, h("span", { class: "grow" }, "カードの未払い"), h("span", { class: "amount" }, minus(b.card_unpaid))),
+      b.bnpl_due ? cell({}, h("span", { class: "grow" }, "後払い"), h("span", { class: "amount" }, minus(b.bnpl_due))) : null,
+      // 純資産と同じく、返しすぎた借入は 0 として計上する
+      cell({}, h("span", { class: "grow" }, "借入"), h("span", { class: "amount" }, minus(b.loan_due))),
+      cell({ class: "divider-top" }, h("b", { class: "grow" }, "純資産"), h("b", { class: `amount${b.net_assets < 0 ? " neg" : ""}` }, num(b.net_assets)))),
+    h("h2", { class: "block-head" }, h("span", {}, "記録と設定")),
     h("div", { class: "group" },
-      cell({}, h("span", { class: "grow" }, "資産"), h("span", { class: "value" }, num(b.assets))),
-      cell({}, h("span", { class: "grow" }, "カードの未払い"), h("span", { class: "value" }, num(b.card_unpaid))),
-      b.bnpl_due ? cell({}, h("span", { class: "grow" }, "後払い"), h("span", { class: "value" }, num(b.bnpl_due))) : null,
-      // 純資産と同じく、返しすぎた借入は 0 として数える
-      cell({}, h("span", { class: "grow" }, "借入"), h("span", { class: "value" }, num(b.loan_due))),
-      cell({}, h("b", { class: "grow" }, "純資産"), h("b", {}, num(b.net_assets)))),
-    h("span", { class: "section-head" }, "記録と設定"),
-    h("div", { class: "group" },
-      cell({ href: "#/import" }, badge(null, "doc", "#0A84FF"), h("span", { class: "grow" }, "カード明細の取り込み")),
-      cell({ href: "#/advances" }, badge(null, "hand", "#FF9F0A"), h("span", { class: "grow" }, "立て替え")),
+      cell({ href: "#/import" }, badge(null, "doc", "#0071B2"), h("span", { class: "grow" }, "カード明細の取り込み")),
+      cell({ href: "#/advances" }, badge(null, "hand", "#FF9500"), h("span", { class: "grow" }, "立て替え・回収")),
       cell({ href: "#/opening" }, badge(null, "flag", "#8E8E93"), h("span", { class: "grow" }, "開始残高")),
-      cell({ href: "#/categories" }, badge(null, "tag", "#30D158"), h("span", { class: "grow" }, "カテゴリ・自動分類ルール")),
+      cell({ href: "#/categories" }, badge(null, "tag", "#34C759"), h("span", { class: "grow" }, "カテゴリ・自動分類ルール")),
       hidden.length ? cell({ href: "#/accounts?hidden=1" }, badge(null, "eye", "#636366"), h("span", { class: "grow" }, "非表示の口座・カード"), h("span", { class: "value" }, hidden.length)) : null),
   ];
 }
@@ -2019,9 +2290,10 @@ async function accountView(id) {
   const short = b.shortfalls.find((x) => x.account_id === a.id);
   // 設定は編集から開く別の画面に分け、ここには残高、棚卸し、取引だけを置く
   return [
-    h("div", { class: "navrow" }, h("h1", {}, phrase(a.name)), h("div", {}, h("a", { class: "text", href: `#/account/${a.id}/edit` }, "編集"))),
-    h("div", { class: "card" }, h("div", { class: "row" },
-      h("span", {}, a.kind === "card" ? "未払い額" : a.kind === "loan" ? "借入残高" : a.kind === "bnpl" ? "支払いの残り" : "残高"), h("span", { class: "title1" }, yenBig(bal)))),
+    subBar(a.name, { back: "#/accounts", right: h("a", { class: "text", href: `#/account/${a.id}/edit` }, "編集") }),
+    h("section", { class: "hero-block" },
+      h("span", { class: "hero-label" }, a.kind === "card" ? "未払い額" : a.kind === "loan" ? "借入残高" : a.kind === "bnpl" ? "支払いの残り" : "残高"),
+      h("span", { class: "hero" }, yenBig(bal))),
     dues.length ? [h("span", { class: "section-head" }, "引き落とし"), group(
       dues.slice(0, 2).map((x) => row(x.date ? dayLabel(x.date) : x.billing_month ? `${monthTitle(x.billing_month)}請求` : "請求月未定", num(x.amount))),
       // 3回目以降は分割払いの回が月ごとに続くだけなので、1行に合算する
@@ -2207,14 +2479,16 @@ async function categoriesView(params) {
     const parts = [["支出", cats.filter((c) => c.type === "expense")], ["収入", cats.filter((c) => c.type === "income")]]
       .map(([title, cs]) => [title, reorderGroup(cs, (c) => c.name)]);
     return [
-      h("div", { class: "navrow" }, h("h1", {}, "並べ替え"),
-        h("div", {}, h("button", { class: "text", onclick: async () => {
+      subBar("並べ替え", {
+        back: "#/categories",
+        right: h("button", { class: "text", onclick: async () => {
           try {
             await api("POST", "/api/accounts/order", { ids: parts.flatMap(([, p]) => p.save()) });
             accountsCache = null;
             location.hash = "#/categories";
           } catch (e) { toast(e.message); }
-        } }, "完了"))),
+        } }, "完了"),
+      }),
       parts.map(([title, p]) => [h("span", { class: "section-head" }, title), p.group]),
     ];
   }
@@ -2256,7 +2530,7 @@ async function categoriesView(params) {
         } }, "統合"))));
   });
   return [
-    h("div", { class: "navrow" }, h("h1", {}, "カテゴリ"), h("div", {}, h("a", { class: "text", href: "#/categories?reorder=1" }, "並べ替え"))),
+    subBar("カテゴリ", { back: "#/accounts", right: h("a", { class: "text", href: "#/categories?reorder=1" }, "並べ替え") }),
     h("div", { class: "card" }, add, rows),
     h("details", { class: "card" },
       h("summary", {}, h("h2", {}, `自動分類ルール（${rules.length}件）`)),
@@ -2272,10 +2546,10 @@ async function categoriesView(params) {
 async function advancesView() {
   const list = await api("GET", "/api/advances");
   return [
-    h("h1", {}, "回収待ちの立て替え"),
+    subBar("回収待ちの立て替え", { back: "#/accounts" }),
     list.length === 0 ? h("p", { class: "empty" }, "回収待ちの立て替えはありません") : h("div", { class: "group" }, list.map((a) => cell({ href: `#/entry/${a.id}`, class: "tall" },
       h("div", { class: "grow" }, h("span", {}, a.payee || "（内容なし）"), h("span", { class: "detail" }, `${dayLabel(a.date)}　総額 ${num(a.total)}`)),
-      h("span", { class: "value" }, `未回収 ${num(a.remaining)}`)))),
+      h("span", { class: "amount" }, `未回収 ${num(a.remaining)}`)))),
   ];
 }
 
@@ -2309,10 +2583,11 @@ async function recurringView() {
     plans.length ? [
       h("h2", { class: "block-head" }, "一度きりの予定"),
       h("div", { class: "group" }, plans.map((p) => cell({ href: p.date <= today() ? `#/new?planned=${p.id}` : `#/planned/${p.id}`, class: "tall" },
+        badge(null, "flag", "#FF9500"),
         h("div", { class: "grow" },
           h("span", {}, p.payee || name(p.category_id) || "振替"),
           h("span", { class: "detail" }, [dayLabel(p.date), name(p.kind === "income" ? p.to_account_id : p.from_account_id)].filter(Boolean).join("　"))),
-        h("span", { class: `amount${p.kind === "income" ? " inc" : ""}` }, p.kind === "income" ? plus(p.amount) : p.kind === "expense" ? minus(p.amount) : num(p.amount))))),
+        h("span", { class: `amount${p.kind === "income" ? " inc" : p.kind === "transfer" ? " muted" : ""}` }, p.kind === "income" ? plus(p.amount) : p.kind === "expense" ? minus(p.amount) : num(p.amount))))),
     ] : null,
     // 分割払い。記録の画面で支払回数を選ぶか、取引からあとから分割にすると入る
     paying.length ? [
@@ -2328,12 +2603,13 @@ function installmentCell(x, name, withCard = true) {
   // 払い終えた回の割合を細い棒で出す
   const paid = Math.min(1, Math.max(0, (x.count - left) / x.count));
   return cell({ href: `#/installment/${x.id}`, class: "tall inst" },
+    badge(null, "split", "#5E5CE6"),
     h("div", { class: "grow" },
       h("span", {}, shownName(x.payee) || name(x.category_id)),
       h("span", { class: "detail" }, [withCard ? name(x.card_id) : "", `残り${left}回`,
         x.next ? `次回：${monthTitle(x.next.month)}請求` : ""].filter(Boolean).join("　")),
       h("div", { class: "bar inst-bar", role: "img", "aria-label": `${x.count}回のうち${x.count - left}回払い済み` }, h("div", { style: `width:${paid * 100}%` }))),
-    h("span", { class: "amount" }, num(x.remaining)));
+    h("span", { class: "amount" }, minus(x.remaining)));
 }
 
 async function recurringForm(id) {
@@ -2650,7 +2926,7 @@ async function importView() {
   }
 
   if (saved) preview(saved).catch((e) => toast(e.message));
-  return [h("h1", {}, "カード明細の取り込み"), cards.length ? form : h("p", { class: "sub" }, "明細取り込み対象のカードがありません。「資産と設定」画面からカードを登録してください。"), out];
+  return [subBar("カード明細の取り込み", { back: "#/accounts" }), cards.length ? form : h("p", { class: "sub" }, "明細取り込み対象のカードがありません。「資産と設定」画面からカードを登録してください。"), out];
 }
 
 // ---- 画面の切り替え ----
@@ -2937,8 +3213,15 @@ async function route(opts) {
   if (!quiet) placeTabGlider();
   if (tabChanged && document.body.dataset.tab) bounceTab();
   if (!isSheet) document.body.dataset.tab = found[2];
-  // 記録ボタンは、その場で記録したくなる画面(ホームと記録)だけに出す
-  if (!isSheet) document.body.classList.toggle("can-add", path === "/" || path === "/list");
+  const isMainTab = !isSheet && (
+    path === "/" || path === "/summary" || path === "/plan" || path === "/budget" || path === "/recurring"
+    || (path === "/list" && !params.get("provisional") && !params.get("unsure") && !params.get("category"))
+  );
+  if (!isSheet) {
+    document.body.classList.toggle("subpage", !isMainTab);
+    // 4つのメインタブでは一貫して右下に記録ボタンを出す
+    document.body.classList.toggle("can-add", isMainTab);
+  }
   if (isSheet && !wasSheet) pageTop = page.scrollTop;
   if (isSheet !== wasSheet) showSheet(isSheet);
   // 閉じる動きの間も、元の位置の画面が見えるようにする
