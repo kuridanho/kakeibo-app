@@ -142,7 +142,7 @@ const live = (list) => list.filter((a) => !a.archived);
 const byType = (list, ...types) => live(list).filter((a) => types.includes(a.type));
 const KIND_LABEL = {
   cash: "現金", bank: "銀行口座", emoney: "電子マネー", savings: "定期預金・貯蓄", investment: "投資",
-  receivable: "貸付金", card: "クレジットカード", loan: "借入",
+  receivable: "貸付金", card: "クレジットカード", bnpl: "後払い", loan: "借入",
 };
 
 function options(list, selected, blank) {
@@ -153,7 +153,7 @@ function options(list, selected, blank) {
 }
 
 // 資産、カード、借入は別のまとまりとして並べる。カードの未払いと借りているお金を一緒にしない
-const SIDES = [["資産", (a) => a.type === "asset"], ["カード", (a) => a.kind === "card"], ["借入", (a) => a.kind === "loan"]];
+const SIDES = [["資産", (a) => a.type === "asset"], ["カード", (a) => a.kind === "card"], ["後払い", (a) => a.kind === "bnpl"], ["借入", (a) => a.kind === "loan"]];
 
 /** 資産、カード、借入を見出し付きで分けた選択肢 */
 function sideOptions(list, selected, blank) {
@@ -405,7 +405,7 @@ const BADGE = {
   "交通": ["train", "#0A84FF"], "光熱費": ["bolt", "#F2B300"], "通信": ["phone", "#5E5CE6"], "サブスク": ["repeat", "#BF5AF2"],
   "趣味・娯楽": ["music", "#FF375F"], "美容": ["sparkle", "#FF6FAE"], "投資": ["chart", "#00C7BE"], "その他": ["dots", "#8E8E93"],
   "使途不明": ["question", "#636366"], "利息・手数料": ["percent", "#FF453A"], "給与": ["yen", "#1E9FDB"], "その他の収入": ["plus", "#1E9FDB"],
-  cash: ["wallet", "#30D158"], bank: ["bank", "#0A84FF"], emoney: ["phone", "#FF9F0A"], card: ["card", "#5E5CE6"], loan: ["percent", "#FF453A"],
+  cash: ["wallet", "#30D158"], bank: ["bank", "#0A84FF"], emoney: ["phone", "#FF9F0A"], card: ["card", "#5E5CE6"], bnpl: ["card", "#FF9F0A"], loan: ["percent", "#FF453A"],
   transfer: ["arrows", "#8E8E93"],
 };
 const BADGE_COLORS = ["#FF9F0A", "#30D158", "#0A84FF", "#BF5AF2", "#FF375F", "#00C7BE", "#5E5CE6", "#AC8E68"];
@@ -499,8 +499,8 @@ async function home() {
     return el;
   };
 
-  // 実質残高は、手元資金からカードの未払いと借入をすべて引いた額。純資産はそこにその他の資産を足す
-  const owed = b.card_unpaid + b.loan_due;
+  // 実質残高は、手元資金からカードの未払い、後払い、借入をすべて引いた額。純資産はそこにその他の資産を足す
+  const owed = b.card_unpaid + (b.bnpl_due ?? 0) + b.loan_due;
   const liquid = b.liquid_total ?? b.available_cash + owed;
   const net = b.available_cash;
   const foldRows = (label, amount, rows) => rows?.length
@@ -530,20 +530,22 @@ async function home() {
       flowPanel),
     // 実質残高と純資産を1つの計算グループにまとめ、重複と装飾の残骸をなくす
     h("section", { class: "block" },
-      h("h2", { class: "block-head" }, h("span", {}, "実質残高と純資産")),
+      h("h2", { class: "block-head" }, h("span", {}, b.non_liquid_total ? "実質残高と純資産" : "実質残高")),
       h("div", { class: "group ledger-rows" },
         h("div", { class: "cell" },
-          h("span", { class: "grow" }, h("b", {}, "実質残高"), h("span", { class: "detail" }, "未払い・借入を差し引いた額")),
+          h("span", { class: "grow" }, h("b", {}, "実質残高"), h("span", { class: "detail" }, "未払いと借入を差し引いた額")),
           h("b", { class: `amount lg${net < 0 ? " neg" : ""}` }, yen(net))),
         h("div", { class: "cell" }, h("span", { class: "grow" }, "手元資金"), h("span", { class: "amount" }, num(liquid))),
-        foldRows("カードの未払い", minus(b.card_unpaid),
-          b.card_dues.map((x) => dueRow(x.name, x.date, x.date ? null : x.billing_month ? `${Number(x.billing_month.slice(5))}月請求` : "請求月未定", x.amount, `#/account/${x.account_id}`))),
+        foldRows("カードの未払い", minus(b.card_unpaid), cardDueRows(b.card_dues, dueRow)),
+        b.bnpl_due ? foldRows("後払いの残高", minus(b.bnpl_due),
+          b.loan_dues.filter((x) => x.kind === "bnpl").map((x) => dueRow(x.name, x.date, null, x.amount, `#/account/${x.account_id}`))) : null,
         b.loan_due ? foldRows("借入の残高", minus(b.loan_due),
-          b.loan_dues.map((x) => dueRow(x.name, x.date, null, x.amount, `#/account/${x.account_id}`))) : null,
+          b.loan_dues.filter((x) => x.kind !== "bnpl").map((x) => dueRow(x.name, x.date, null, x.amount, `#/account/${x.account_id}`))) : null,
         b.non_liquid_total ? h("div", { class: "cell divider-top" }, h("span", { class: "grow" }, "その他の資産"), h("span", { class: "amount" }, num(b.non_liquid_total))) : null,
-        h("div", { class: `cell${b.non_liquid_total ? "" : " divider-top"}` },
+        // その他の資産がなければ純資産は実質残高と同額になるので、重ねて出さない
+        b.non_liquid_total ? h("div", { class: "cell" },
           h("span", { class: "grow" }, h("b", {}, "純資産")),
-          h("b", { class: `amount${b.net_assets < 0 ? " neg" : ""}` }, num(b.net_assets))))),
+          h("b", { class: `amount${b.net_assets < 0 ? " neg" : ""}` }, num(b.net_assets))) : null)),
     todos.length ? h("section", { class: "block" },
       h("h2", { class: "block-head" }, h("span", {}, "確認すること"), h("span", { class: "count" }, `${todos.length}件`)),
       h("div", { class: "todo-grid" }, todos.map(([href, label, n, glyph, color, cls]) =>
@@ -557,6 +559,23 @@ async function home() {
           h("span", { class: "grow" }, h("span", {}, title), h("span", { class: "detail" }, `${as.length}件`)),
           h("span", { class: "amount" }, num(groupSum(as)))),
         h("div", { class: "fold-inner" }, as.map(assetCell)))))),
+  ];
+}
+
+/** ホームのカードの未払いの内訳。カードごとに直近2回を出し、分割払いの回だけが続く3回目以降は1行に合算する */
+function cardDueRows(dues, dueRow) {
+  const near = [], later = [];
+  for (const xs of Map.groupBy(dues, (x) => x.account_id).values()) {
+    // 3回目以降が1回だけなら、合算せずにそのまま出す
+    const cut = xs.length > 3 ? 2 : xs.length;
+    near.push(...xs.slice(0, cut));
+    if (cut < xs.length) later.push(xs.slice(cut));
+  }
+  return [
+    ...near.sort((x, y) => (x.date ?? "9").localeCompare(y.date ?? "9"))
+      .map((x) => dueRow(x.name, x.date, x.date ? null : x.billing_month ? `${Number(x.billing_month.slice(5))}月請求` : "請求月未定", x.amount, `#/account/${x.account_id}`)),
+    ...later.map((xs) => dueRow(xs[0].name, null, `${xs[0].billing_month ? `${monthTitle(xs[0].billing_month)}請求` : "その後"}以降（${xs.length}回）`,
+      xs.reduce((s, x) => s + x.amount, 0), `#/account/${xs[0].account_id}`)),
   ];
 }
 
@@ -1090,7 +1109,7 @@ async function entryForm(existing, opts = {}) {
       const input = form.elements.interest;
       if (!input) return;
       const to = list.find((a) => a.id === Number(form.elements.to_account_id.value));
-      const loan = to?.kind === "loan";
+      const loan = to?.kind === "loan" || to?.kind === "bnpl";
       input.closest("label").hidden = !loan;
       if (!loan) input.value = "";
       showPayoff();
@@ -1101,7 +1120,7 @@ async function entryForm(existing, opts = {}) {
       quote = null;
       const to = list.find((a) => a.id === Number(form.elements.to_account_id?.value));
       const date = form.elements.date.value;
-      if (to?.kind !== "loan" || to.payment_day || !date) return;
+      if ((to?.kind !== "loan" && to?.kind !== "bnpl") || to.payment_day || !date) return;
       try {
         const q = await api("GET", `/api/accounts/${to.id}/payoff?date=${date}`);
         if (form.elements.to_account_id.value !== String(to.id) || form.elements.date.value !== date) return;
@@ -1511,8 +1530,23 @@ async function recoveryCard(e) {
 
 /** 明細の店名は全角英数や半角カナのまま届くので、表示のときだけ揃える(記録は変えない) */
 const shownName = (s) => (s ? s.normalize("NFKC") : s);
-/** 「三井住友ゴールド 引き落とし」のような題を、空白の位置でだけ折り返す */
-const phrase = (s) => (s && s.includes(" ") ? s.split(" ").flatMap((t, i) => [i ? " " : "", h("span", { class: "ph" }, t)]) : s);
+/** 口座名や「三井住友ゴールド 引き落とし」のような題を、語の切れ目でだけ折り返す。
+ *  Safari は word-break: auto-phrase に対応していないので、Intl.Segmenter で語に分ける。1字の語は次の語につなげる */
+const segmenter = typeof Intl.Segmenter === "function" ? new Intl.Segmenter("ja", { granularity: "word" }) : null;
+const phrase = (s) => {
+  if (!s || !segmenter) return s;
+  // 1つの span にまとめる。親が縦並びの flex でも、語ごとの行に分かれないようにする
+  return h("span", {}, s.split(" ").flatMap((t, i) => {
+    const words = [];
+    let carry = "";
+    for (const { segment } of segmenter.segment(t)) {
+      carry += segment;
+      if ([...carry].length > 1) { words.push(carry); carry = ""; }
+    }
+    if (carry) words.length ? (words[words.length - 1] += carry) : words.push(carry);
+    return [i ? " " : "", ...words.flatMap((w, j) => [j ? h("wbr") : "", h("span", { class: "ph" }, w)])];
+  }));
+};
 
 function describeEntry(e) {
   const pos = e.lines.filter((l) => l.amount > 0);
@@ -2077,17 +2111,25 @@ function reorderGroup(items, label) {
   return { group, save: () => [...group.children].map((r) => Number(r.dataset.id)) };
 }
 
+/** カードの未払い。請求に載った分に、まだ記録していない分割払いの残りの回を合算した額。
+ *  ホームの内訳、カードの一覧、カードの画面で同じ額を出す */
+const cardOwed = (b, a) => {
+  const rows = (b.card_unpaid_by_month ?? []).filter((u) => u.account_id === a.id);
+  return rows.length ? rows.reduce((s, u) => s + u.amount, 0) : a.balance;
+};
+
 /** 資産の見出しごとのまとまり。ホームと設定で同じ並びにする */
 const assetGroups = (b) => [
   ["手元資金", b.accounts.filter((a) => a.type === "asset" && a.liquid)],
   ["その他の資産", b.accounts.filter((a) => a.type === "asset" && !a.liquid)],
-  ["カード", b.accounts.filter((a) => a.kind === "card")],
+  ["カード", b.accounts.filter((a) => a.kind === "card").map((a) => ({ ...a, balance: cardOwed(b, a) }))],
+  ["後払い", b.accounts.filter((a) => a.kind === "bnpl")],
   ["借入", b.accounts.filter((a) => a.kind === "loan")],
 ].filter(([, as]) => as.length);
 
 const assetCell = (a) => cell({ href: `#/account/${a.id}` },
   badge(a.kind),
-  h("span", { class: "grow" }, a.name),
+  h("span", { class: "grow" }, phrase(a.name)),
   a.check_overdue ? h("span", { class: "pill" }, "残高照合") : null,
   h("span", { class: "amount" }, num(a.balance)));
 
@@ -2135,8 +2177,10 @@ async function accountsView(params) {
     h("h2", { class: "block-head" }, h("span", {}, "合計")),
     h("div", { class: "group ledger-rows" },
       cell({}, h("span", { class: "grow" }, "資産"), h("span", { class: "amount" }, num(b.assets))),
-      cell({}, h("span", { class: "grow" }, "カードの未払い（分割含む）"), h("span", { class: "amount" }, minus(b.card_unpaid))),
-      cell({}, h("span", { class: "grow" }, "借入"), h("span", { class: "amount" }, minus(sum(b.accounts.filter((a) => a.kind === "loan"))))),
+      cell({}, h("span", { class: "grow" }, "カードの未払い"), h("span", { class: "amount" }, minus(b.card_unpaid))),
+      b.bnpl_due ? cell({}, h("span", { class: "grow" }, "後払い"), h("span", { class: "amount" }, minus(b.bnpl_due))) : null,
+      // 純資産と同じく、返しすぎた借入は 0 として計上する
+      cell({}, h("span", { class: "grow" }, "借入"), h("span", { class: "amount" }, minus(b.loan_due))),
       cell({ class: "divider-top" }, h("b", { class: "grow" }, "純資産"), h("b", { class: `amount${b.net_assets < 0 ? " neg" : ""}` }, num(b.net_assets)))),
     h("h2", { class: "block-head" }, h("span", {}, "記録と設定")),
     h("div", { class: "group" },
@@ -2164,18 +2208,20 @@ function kindFields(kind, a, banks, wallets = []) {
     toggle("明細CSVを取り込む", h("input", { type: "checkbox", name: "statement_import", checked: a ? !!a.statement_import : true })),
   ];
   // 年率があれば、前の締め日(なければ前月末)までの日割りの利息を返済額に含めて記録する
-  if (kind === "loan") return [n("payment_day", "返済日", a?.payment_day), payFrom, prepay,
-    field("毎月の返済額", moneyInput({ name: "payment_amount", "data-num": "", value: a?.payment_amount, placeholder: "0" })),
+  // 後払いは借入と同じ項目で、呼び方だけを支払いにする
+  const pay = kind === "bnpl" ? "支払" : "返済";
+  if (kind === "loan" || kind === "bnpl") return [n("payment_day", `${pay}日`, a?.payment_day), payFrom, prepay,
+    field(`毎月の${pay}額`, moneyInput({ name: "payment_amount", "data-num": "", value: a?.payment_amount, placeholder: "0" })),
     field("年率（%）", h("input", { name: "annual_rate", inputmode: "decimal", value: a?.annual_rate ?? "", placeholder: "なし" })),
     n("closing_day", "利息の締め日", a?.closing_day, "月末"),
-    field("初回返済日", h("input", { name: "first_payment_date", type: "date", value: a?.first_payment_date ?? "" })),
-    field("返済期限", h("input", { name: "due_date", type: "date", value: a?.due_date ?? "" }))];
+    field(`初回${pay}日`, h("input", { name: "first_payment_date", type: "date", value: a?.first_payment_date ?? "" })),
+    field(`${pay}期限`, h("input", { name: "due_date", type: "date", value: a?.due_date ?? "" }))];
   if (CHECKABLE.includes(kind)) return [n("check_interval_days", "残高照合の間隔", a?.check_interval_days, "日数")];
   return [];
 }
 
 function toggles(kind, a) {
-  const isAsset = !["card", "loan"].includes(kind);
+  const isAsset = !["card", "loan", "bnpl"].includes(kind);
   const defPay = ["cash", "bank", "emoney", "card"].includes(kind);
   return [
     isAsset ? toggle("手元資金に含める", h("input", { type: "checkbox", name: "liquid", checked: a ? !!a.liquid : ["cash", "bank", "emoney"].includes(kind) })) : null,
@@ -2189,9 +2235,9 @@ const CLEARABLE = ["closing_day", "payment_day", "payment_account_id", "prepay_a
 function normalize(d, kind, form) {
   if (form) for (const k of CLEARABLE) if (form.elements[k] && !(k in d)) d[k] = null;
   for (const k of ["liquid", "pay_method", "statement_import"]) if (k in d) d[k] = d[k] ? 1 : 0;
-  if (kind === "card" || kind === "loan") d.prepay_account_id ??= null;
+  if (kind === "card" || kind === "loan" || kind === "bnpl") d.prepay_account_id ??= null;
   // 借入の年率と締め日は空にしたら消す
-  if (kind === "loan") {
+  if (kind === "loan" || kind === "bnpl") {
     d.annual_rate = d.annual_rate ? Number(String(d.annual_rate).replace("%", "")) : null;
     d.closing_day ??= null;
     d.first_payment_date ||= null;
@@ -2208,7 +2254,7 @@ async function newAccountView() {
   const extra = h("div", { class: "group" });
   const kindSel = h("select", { name: "kind" }, Object.entries(KIND_LABEL).map(([k, v]) => h("option", { value: k }, v)));
   // 今の残高は開始残高として今日の日付で入れる。借入なら借りている額
-  const balanceLabel = () => kind === "loan" ? "借入残高" : kind === "card" ? "現在の未払い額" : "現在の残高";
+  const balanceLabel = () => kind === "loan" ? "借入残高" : kind === "bnpl" ? "支払いの残り" : kind === "card" ? "現在の未払い額" : "現在の残高";
   const balance = moneyInput({ name: "opening", "data-num": "", placeholder: "0" });
   // 新しく借りたなら、借りた日に入れた先へ振替で入れる。なしなら前からの借入として開始残高にする
   const intoSel = h("select", { name: "into", "data-num": "" }, options(byType(list, "asset").filter((a) => a.liquid), null, "なし（既存の借入）"));
@@ -2225,7 +2271,7 @@ async function newAccountView() {
   form.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const { opening, into, borrowed_on: on, ...d } = normalize(formData(form), kind);
-    d.type = ["card", "loan"].includes(kind) ? "liability" : "asset";
+    d.type = ["card", "loan", "bnpl"].includes(kind) ? "liability" : "asset";
     try {
       const a = await api("POST", "/api/accounts", d);
       if (opening && kind === "loan" && into) {
@@ -2244,32 +2290,44 @@ async function accountView(id) {
   const a = list.find((x) => x.id === Number(id));
   if (!a) throw new Error("見つかりません");
   const [b, history, entries, interest, installments] = await Promise.all([api("GET", "/api/balances"), api("GET", `/api/balance-checks?account_id=${id}`),
-    api("GET", `/api/entries?account_id=${id}&limit=30`), a.kind === "loan" ? api("GET", `/api/accounts/${id}/interest`) : null,
+    api("GET", `/api/entries?account_id=${id}&limit=30`), a.kind === "loan" || a.kind === "bnpl" ? api("GET", `/api/accounts/${id}/interest`) : null,
     a.kind === "card" ? api("GET", "/api/installments") : []]);
-  const bal = b.accounts.find((x) => x.id === a.id)?.balance ?? 0;
+  const raw = b.accounts.find((x) => x.id === a.id);
+  const bal = a.kind === "card" && raw ? cardOwed(b, raw) : raw?.balance ?? 0;
+  // カードの未払いを引き落としの日ごとに。分割払いの残りの回も、請求される月の行に含める
+  const dues = a.kind === "card" ? b.card_dues.filter((x) => x.account_id === a.id) : [];
   // 未払いには請求に載った回までしか入らないので、まだ載っていない分割の回を別に足して見せる
   const paying = installments.filter((x) => x.card_id === a.id && !x.done);
-  const later = paying.reduce((s, x) => s + x.remaining, 0);
   const name = (cid) => list.find((x) => x.id === cid)?.name ?? "";
   const row = (label, value) => cell({}, h("span", { class: "grow" }, label), h("span", { class: "value" }, value));
-  const recent = entries.filter((e) => e.kind !== "opening");
+  // 締め日に計上する分割払いの回など、今日より先の日付の記録は履歴と分けて出す
+  const recent = entries.filter((e) => e.kind !== "opening" && e.date <= today());
+  const upcoming = entries.filter((e) => e.kind !== "opening" && e.date > today()).sort((x, y) => x.date.localeCompare(y.date));
   const short = b.shortfalls.find((x) => x.account_id === a.id);
   // 設定は編集から開く別の画面に分け、ここには残高、棚卸し、取引だけを置く
   return [
     subBar(a.name, { back: "#/accounts", right: h("a", { class: "text", href: `#/account/${a.id}/edit` }, "編集") }),
     h("section", { class: "hero-block" },
-      h("span", { class: "hero-label" }, a.kind === "card" ? "未払い額" : a.kind === "loan" ? "借入残高" : "残高"),
+      h("span", { class: "hero-label" }, a.kind === "card" ? "未払い額" : a.kind === "loan" ? "借入残高" : a.kind === "bnpl" ? "支払いの残り" : "残高"),
       h("span", { class: "hero" }, yenBig(bal))),
-    paying.length ? group(row("未請求の分割払い", num(later)), row("分割払いを含めた合計", num(bal + later))) : null,
+    dues.length ? [h("span", { class: "section-head" }, "引き落とし"), group(
+      dues.slice(0, 2).map((x) => row(x.date ? dayLabel(x.date) : x.billing_month ? `${monthTitle(x.billing_month)}請求` : "請求月未定", num(x.amount))),
+      // 3回目以降は分割払いの回が月ごとに続くだけなので、1行に合算する
+      dues.length > 2 ? row(`${dues[2].billing_month ? `${monthTitle(dues[2].billing_month)}請求` : "その後"}以降（${dues.length - 2}回）`, num(dues.slice(2).reduce((s, x) => s + x.amount, 0))) : null)] : null,
     short ? shortfallDetail(short) : null,
-    interest ? loanInterest(interest) : null,
+    interest ? loanInterest(interest, a.kind === "bnpl" ? "支払い" : "返済") : null,
     a.kind === "loan" ? group(
       a.due_date ? row("返済期限", dayLabel(a.due_date)) : null,
       cell({ href: `#/new?kind=transfer&from=${a.id}` }, h("span", { class: "grow" }, "借入を記録")),
       cell({ href: `#/new?kind=transfer&to=${a.id}` }, h("span", { class: "grow" }, "返済を記録"))) : null,
+    a.kind === "bnpl" ? group(
+      a.due_date ? row("支払期限", dayLabel(a.due_date)) : null,
+      cell({ href: `#/new?kind=transfer&to=${a.id}` }, h("span", { class: "grow" }, "支払いを記録"))) : null,
     paying.length ? [h("span", { class: "section-head" }, "分割払い"), group(paying.map((x) => installmentCell(x, name, false)))] : null,
     CHECKABLE.includes(a.kind) || a.kind === "investment" ? checkForm(a, bal, history) : null,
     a.kind === "investment" ? h("p", { class: "footnote", style: "margin:0;padding:0 4px" }, "売買は「振替」で、銀行口座との資金移動として記録してください。") : null,
+    upcoming.length ? [...Map.groupBy(upcoming, (e) => e.date)].map(([d, es]) => [
+      h("span", { class: "section-head" }, `${dayLabel(d)}に計上予定`), group(es.map(entryCell))]) : null,
     recent.length ? [...Map.groupBy(recent, (e) => e.date)].map(([d, es]) => [
       h("span", { class: "section-head" }, dayLabel(d)), group(es.map(entryCell))]) : null,
   ];
@@ -2290,18 +2348,18 @@ function shortfallDetail(x) {
 }
 
 // 借入の次の返済と、その内訳、たまっている利息
-function loanInterest(r) {
+function loanInterest(r, pay = "返済") {
   const md = (d) => `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`;
   const row = (label, value) => cell({}, h("span", { class: "grow" }, label), h("span", { class: "value" }, value));
   return [
     r.next ? group(
-      row(`次回返済（${md(r.next.date)}）`, num(r.next.amount)),
+      row(`次回${pay}（${md(r.next.date)}）`, num(r.next.amount)),
       row("元金", num(r.next.amount - r.next.interest)),
       row("利息", num(r.next.interest))) : null,
-    group(
+    r.annual_rate || r.paid_total ? group(
       r.annual_rate ? row("年率", `${r.annual_rate}%`) : null,
       r.annual_rate ? row(`発生中の利息（${md(r.accrued.from)}〜）`, num(r.accrued.amount)) : null,
-      row("累計支払利息", num(r.paid_total))),
+      row("累計支払利息", num(r.paid_total))) : null,
   ];
 }
 
@@ -2355,7 +2413,7 @@ function accountSettings(a, list) {
   const banks = byType(list, "asset").filter((x) => x.kind === "bank" || x.id === a.payment_account_id);
   const wallets = byType(list, "asset").filter((x) => x.kind === "emoney" || x.id === a.prepay_account_id);
   // 借入は借りた額をここで直せる。開始残高として入れ、日付は前に入れた日のまま
-  const loan = a.kind === "loan";
+  const loan = a.kind === "loan" || a.kind === "bnpl";
   const borrowed = loan ? moneyInput({ name: "borrowed", "data-num": "", placeholder: "0" }) : null;
   let openedOn = null;
   // 借入額を読み込めたときだけ保存する。読み込む前や失敗したときに保存して、開始残高を消さないように
@@ -2368,7 +2426,7 @@ function accountSettings(a, list) {
     borrowed.value = num(Math.abs(o.lines.find((l) => l.account_id === a.id).amount));
   }).catch(() => {});
   const form = h("form", { id: "account-form" },
-    group(field("名前", h("input", { name: "name", value: a.name })), loan ? field("借入額", borrowed) : null,
+    group(field("名前", h("input", { name: "name", value: a.name })), loan ? field(a.kind === "bnpl" ? "利用額" : "借入額", borrowed) : null,
       kindFields(a.kind, a, banks, wallets), toggles(a.kind, a)),
     group(h("button", { type: "button", class: "cell danger", onclick: async () => {
       const hide = !a.archived;
@@ -2564,8 +2622,9 @@ function installmentCell(x, name, withCard = true) {
     badge(null, "split", "#5E5CE6"),
     h("div", { class: "grow" },
       h("span", {}, shownName(x.payee) || name(x.category_id)),
-      h("span", { class: "detail" }, [withCard ? name(x.card_id) : "", `残り${left}回`,
-        x.next ? `次回：${monthTitle(x.next.month)}請求` : ""].filter(Boolean).join("　")),
+      // 次回の請求月が省略されないよう、項目の区切りで折り返す
+      h("span", { class: "detail wrap" }, [withCard ? name(x.card_id) : "", `残り${left}回`,
+        x.next ? `次回：${monthTitle(x.next.month)}請求` : ""].filter(Boolean).map((t, i) => [i ? "　" : "", h("span", { class: "ph" }, t)])),
       h("div", { class: "bar inst-bar", role: "img", "aria-label": `${x.count}回のうち${x.count - left}回払い済み` }, h("div", { style: `width:${paid * 100}%` }))),
     h("span", { class: "amount" }, minus(x.remaining)));
 }
