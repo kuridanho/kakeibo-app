@@ -533,11 +533,10 @@ async function home() {
       h("h2", { class: "block-head" }, h("span", {}, b.non_liquid_total ? "実質残高と純資産" : "実質残高")),
       h("div", { class: "group ledger-rows" },
         h("div", { class: "cell" },
-          h("span", { class: "grow" }, h("b", {}, "実質残高"), h("span", { class: "detail" }, "未払い・後払い・借入を差し引いた額")),
+          h("span", { class: "grow" }, h("b", {}, "実質残高"), h("span", { class: "detail" }, "未払いと借入を差し引いた額")),
           h("b", { class: `amount lg${net < 0 ? " neg" : ""}` }, yen(net))),
         h("div", { class: "cell" }, h("span", { class: "grow" }, "手元資金"), h("span", { class: "amount" }, num(liquid))),
-        foldRows("カードの未払い", minus(b.card_unpaid),
-          b.card_dues.map((x) => dueRow(x.name, x.date, x.date ? null : x.billing_month ? `${Number(x.billing_month.slice(5))}月請求` : "請求月未定", x.amount, `#/account/${x.account_id}`))),
+        foldRows("カードの未払い", minus(b.card_unpaid), cardDueRows(b.card_dues, dueRow)),
         b.bnpl_due ? foldRows("後払いの残高", minus(b.bnpl_due),
           b.loan_dues.filter((x) => x.kind === "bnpl").map((x) => dueRow(x.name, x.date, null, x.amount, `#/account/${x.account_id}`))) : null,
         b.loan_due ? foldRows("借入の残高", minus(b.loan_due),
@@ -560,6 +559,23 @@ async function home() {
           h("span", { class: "grow" }, h("span", {}, title), h("span", { class: "detail" }, `${as.length}件`)),
           h("span", { class: "amount" }, num(groupSum(as)))),
         h("div", { class: "fold-inner" }, as.map(assetCell)))))),
+  ];
+}
+
+/** ホームのカードの未払いの内訳。カードごとに直近2回を出し、分割払いの回だけが続く3回目以降は1行に合算する */
+function cardDueRows(dues, dueRow) {
+  const near = [], later = [];
+  for (const xs of Map.groupBy(dues, (x) => x.account_id).values()) {
+    // 3回目以降が1回だけなら、合算せずにそのまま出す
+    const cut = xs.length > 3 ? 2 : xs.length;
+    near.push(...xs.slice(0, cut));
+    if (cut < xs.length) later.push(xs.slice(cut));
+  }
+  return [
+    ...near.sort((x, y) => (x.date ?? "9").localeCompare(y.date ?? "9"))
+      .map((x) => dueRow(x.name, x.date, x.date ? null : x.billing_month ? `${Number(x.billing_month.slice(5))}月請求` : "請求月未定", x.amount, `#/account/${x.account_id}`)),
+    ...later.map((xs) => dueRow(xs[0].name, null, `${xs[0].billing_month ? `${monthTitle(xs[0].billing_month)}請求` : "その後"}以降（${xs.length}回）`,
+      xs.reduce((s, x) => s + x.amount, 0), `#/account/${xs[0].account_id}`)),
   ];
 }
 
@@ -2340,10 +2356,10 @@ function loanInterest(r, pay = "返済") {
       row(`次回${pay}（${md(r.next.date)}）`, num(r.next.amount)),
       row("元金", num(r.next.amount - r.next.interest)),
       row("利息", num(r.next.interest))) : null,
-    group(
+    r.annual_rate || r.paid_total ? group(
       r.annual_rate ? row("年率", `${r.annual_rate}%`) : null,
       r.annual_rate ? row(`発生中の利息（${md(r.accrued.from)}〜）`, num(r.accrued.amount)) : null,
-      r.annual_rate || r.paid_total ? row("累計支払利息", num(r.paid_total)) : null),
+      row("累計支払利息", num(r.paid_total))) : null,
   ];
 }
 
@@ -2606,8 +2622,9 @@ function installmentCell(x, name, withCard = true) {
     badge(null, "split", "#5E5CE6"),
     h("div", { class: "grow" },
       h("span", {}, shownName(x.payee) || name(x.category_id)),
-      h("span", { class: "detail" }, [withCard ? name(x.card_id) : "", `残り${left}回`,
-        x.next ? `次回：${monthTitle(x.next.month)}請求` : ""].filter(Boolean).join("　")),
+      // 次回の請求月が省略されないよう、項目の区切りで折り返す
+      h("span", { class: "detail wrap" }, [withCard ? name(x.card_id) : "", `残り${left}回`,
+        x.next ? `次回：${monthTitle(x.next.month)}請求` : ""].filter(Boolean).map((t, i) => [i ? "　" : "", h("span", { class: "ph" }, t)])),
       h("div", { class: "bar inst-bar", role: "img", "aria-label": `${x.count}回のうち${x.count - left}回払い済み` }, h("div", { style: `width:${paid * 100}%` }))),
     h("span", { class: "amount" }, minus(x.remaining)));
 }
