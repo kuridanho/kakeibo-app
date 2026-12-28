@@ -1840,6 +1840,9 @@ const flowsOut = (p) => p.kind === "expense" || p.kind === "payment";
 const planIn = (ps) => ps.filter((p) => p.kind === "income").reduce((s, p) => s + p.amount, 0);
 const planOut = (ps) => ps.filter(flowsOut).reduce((s, p) => s + p.amount, 0);
 
+// 分割払いを開いている画面。履歴の項目ごとに覚え、タブや月を移ったら折りたたみに戻す
+const openInstallments = new Set();
+
 async function calendarView(params) {
   const month = params.get("month") ?? thisMonth();
   const from = swipe.from;
@@ -1930,9 +1933,17 @@ async function calendarView(params) {
   const dayIn = (d) => daily[d]?.income ?? 0;
   const dayOut = (d) => daily[d]?.expense ?? 0;
   const instTotal = installments.reduce((s, e) => s + entryAmount(e), 0);
+  // 分割払いは折りたたんで出す。開いた回から戻ったときと描き直したときは、開いたままにする
+  const entry = currentEntry();
   const instBody = installments.length ? [
-    h("div", { class: "section-head day-head" }, h("span", {}, "分割払い"), h("span", {}, minus(instTotal))),
-    h("div", { class: "group" }, installments.map(entryCell)),
+    h("div", { class: "group" }, h("details", {
+      class: "fold",
+      open: openInstallments.has(entry) || undefined,
+      ontoggle: (ev) => (ev.target.open ? openInstallments.add(entry) : openInstallments.delete(entry)),
+    },
+      h("summary", { class: "cell" }, h("span", { class: "grow" }, "分割払い"),
+        h("span", { class: "value" }, `${installments.length}件`), h("span", { class: "amount" }, minus(instTotal))),
+      installments.map(entryCell))),
   ] : [];
   const listBody = days.length === 0 && !installments.length ? [h("p", { class: "empty" }, "取引はありません")] : [...instBody, ...days.map((d) => [
     // 受け取った額と使った額を差し引かずに並べる
