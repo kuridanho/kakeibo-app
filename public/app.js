@@ -434,9 +434,10 @@ function monthNav(month, go, label = monthTitle(month)) {
 let budgetCache = null;
 
 async function home() {
-  const [b, m, counts, duePlans] = await Promise.all([
+  const [b, m, next, counts, duePlans] = await Promise.all([
     api("GET", "/api/balances"),
     api("GET", "/api/month-end"),
+    api("GET", "/api/budget"),
     api("GET", "/api/counts"),
     api("GET", "/api/planned?due=1"),
   ]);
@@ -450,54 +451,35 @@ async function home() {
     ];
   }
 
+  // 確認すること。[行き先, 文, 件数や額, 急ぐものは neg]
   const todos = [
-    // その日が来た予定。開くと中身が入った記録の画面になり、確かめて記録する
-    ...duePlans.map((p) => [`#/new?planned=${p.id}`, `${dayLabel(p.date)}の予定${p.payee ? `「${p.payee}」` : ""}`, num(p.amount), "flag", "#FF9F0A", ""]),
-    // 繰り返しが自動で記録した回。開くと記録の画面になり、保存すると確認済みになる
-    ...(counts.unconfirmed ?? []).map((e) => [`#/entry/${e.id}`, `${dayLabel(e.date)}の繰り返し${e.payee ? `「${e.payee}」` : ""}`, num(e.amount), "flag", "#FF9F0A", ""]),
-    counts.unsure && ["#/list?unsure=1", "自動分類されたカテゴリの確認", `${counts.unsure}件`, "sparkle", "#BF5AF2", ""],
-    counts.provisional && ["#/list?provisional=1", "未照合のカード払い", `${counts.provisional}件`, "card", "#5E5CE6", ""],
-    counts.advances && ["#/advances", "回収待ちの立て替え", `${counts.advances}件`, "hand", "#FF9F0A", ""],
-    counts.duplicates && ["#/duplicates", "重複の可能性がある取引", `${counts.duplicates}件`, "card", "#FF9F0A", ""],
     // 引き落とし日を過ぎたのに引き落としの記録がない請求。使い始める前に払った分を記録したときなどに残る
-    ...(b.past_due_bills ?? []).map((x) => [`#/account/${x.account_id}`, `${x.name}（${Number(x.billing_month.slice(5))}月請求分）の引き落としが未記録です`,
-      minus(x.amount), "card", "#FF453A", "neg"]),
+    ...(b.past_due_bills ?? []).map((x) => [`#/account/${x.account_id}`, `${x.name}（${Number(x.billing_month.slice(5))}月請求分）の引き落としが未記録です`, minus(x.amount), "neg"]),
     ...b.loan_reminders.map((x) => [`#/account/${x.id}`, `${x.name}の返済期限：${dayLabel(x.due_date)}${x.days_left < 0 ? "（期限超過）" : x.days_left === 0 ? "（本日）" : `（あと${x.days_left}日）`}`,
-      num(x.balance), "percent", x.days_left < 0 ? "#FF453A" : "#FF9F0A", x.days_left < 0 ? "neg" : ""]),
+      num(x.balance), x.days_left < 0 ? "neg" : ""]),
+    // その日が来た予定。開くと中身が入った記録の画面になり、確かめて記録する
+    ...duePlans.map((p) => [`#/new?planned=${p.id}`, `${dayLabel(p.date)}の予定${p.payee ? `「${p.payee}」` : ""}`, num(p.amount)]),
+    // 繰り返しが自動で記録した回。開くと記録の画面になり、保存すると確認済みになる
+    ...(counts.unconfirmed ?? []).map((e) => [`#/entry/${e.id}`, `${dayLabel(e.date)}の繰り返し${e.payee ? `「${e.payee}」` : ""}`, num(e.amount)]),
+    counts.provisional && ["#/list?provisional=1", "未照合のカード払い", `${counts.provisional}件`],
+    counts.unsure && ["#/list?unsure=1", "自動分類されたカテゴリの確認", `${counts.unsure}件`],
+    counts.advances && ["#/advances", "回収待ちの立て替え", `${counts.advances}件`],
+    counts.duplicates && ["#/duplicates", "重複の可能性がある取引", `${counts.duplicates}件`],
     ...b.overdue_checks.map((a) => {
       const days = a.last_checked ? Math.round((Date.parse(`${today()}T00:00:00Z`) - Date.parse(`${a.last_checked}T00:00:00Z`)) / 86400e3) : null;
-      return [`#/check/${a.id}`, `${a.name}の残高照合`, days !== null ? `${days}日経過` : "未照合", "wallet", "#30D158", ""];
+      return [`#/check/${a.id}`, `${a.name}の残高照合`, days !== null ? `${days}日経過` : "未照合"];
     }),
-    ...b.shortfalls.map((x) => [`#/account/${x.account_id}`, `${x.name}の残高が${dayLabel(x.date)}の引き落としに足りません`, minus(x.short), "bolt", "#FF453A", "neg"]),
   ].filter(Boolean);
 
-  const sum = (items) => items.reduce((t, x) => t + x.amount, 0);
-  const flowItem = (label, date, amount, note, href) => cell({ class: "sub", href },
-    h("span", { class: "grow" }, h("span", {}, label),
-      date ? h("span", { class: "detail" }, [dayLabel(date), note].filter(Boolean).join("・")) : null),
-    h("span", { class: "amount" }, amount));
   const weekday = "日月火水木金土"[new Date(`${today()}T00:00:00Z`).getUTCDay()];
   const dueRow = (name, date, note, amount, href) => cell({ class: "sub", href },
     h("span", { class: "grow" }, h("span", {}, name), date || note ? h("span", { class: "detail" }, date ? dayLabel(date) : note) : null),
     h("span", { class: "amount" }, minus(amount)));
 
-  // 見込みの内訳。収入予定と支払予定の数字を押すと、その中身を下に開く。もう一度押すと閉じる
-  const flowPanel = h("div", { class: "flow-panel", hidden: true });
-  const flows = { income: m.income.map((x) => flowItem(phrase(x.label), x.date, h("span", { class: "inc" }, plus(x.amount)), null, planHref(x))),
-    expenses: m.expenses.map((x) => flowItem(phrase(x.label), x.date, minus(x.amount), pendingNote(x), planHref(x))) };
-  const stat = (key, label, value) => {
-    const rows = flows[key];
-    const el = h(rows?.length ? "button" : "div", { class: "stat", type: rows?.length ? "button" : null, "aria-expanded": rows?.length ? "false" : null },
-      h("span", { class: "stat-label" }, label), h("span", { class: "stat-value" }, value));
-    if (rows?.length) el.addEventListener("click", () => {
-      const opening = el.getAttribute("aria-expanded") !== "true";
-      for (const b of el.parentNode.querySelectorAll(".stat[aria-expanded]")) b.setAttribute("aria-expanded", "false");
-      el.setAttribute("aria-expanded", String(opening));
-      flowPanel.hidden = !opening;
-      if (opening) fill(flowPanel, rows);
-    });
-    return el;
-  };
+  const { rows: flow, low } = cashFlow(m, next);
+  const nextMonth = Number(next.month.slice(5));
+  const stat = (label, value, href) => h(href ? "a" : "div", { class: "stat", href },
+    h("span", { class: "stat-label" }, label), h("span", { class: `stat-value${value < 0 ? " neg" : ""}` }, num(value)));
 
   // 実質残高は、手元資金からカードの未払い、後払い、借入をすべて引いた額。純資産はそこにその他の資産を足す
   const owed = b.card_unpaid + (b.bnpl_due ?? 0) + b.loan_due;
@@ -508,58 +490,87 @@ async function home() {
       h("summary", { class: "cell" }, h("span", { class: "grow" }, label), h("span", { class: "amount" }, amount)),
       rows)
     : h("div", { class: "cell" }, h("span", { class: "grow" }, label), h("span", { class: "amount" }, amount));
-
-  const groupSum = (as) => as.reduce((s, a) => s + a.balance, 0);
+  const loanRows = (bnpl) => b.loan_dues.filter((x) => (x.kind === "bnpl") === bnpl)
+    .map((x) => dueRow(x.name, x.date, null, x.amount, `#/account/${x.account_id}`));
+  const accountRows = (as) => h("div", { class: "fold-inner" }, as.map(assetCell));
+  const assetsOf = (isLiquid) => b.accounts.filter((a) => a.type === "asset" && !!a.liquid === isLiquid);
 
   return [
-    // 道具と設定はタブに置かず、右上の歯車から開く
+    // 資産と設定はタブに出さず、右上の歯車から開く
     h("div", { class: "home-top" },
-      h("div", {},
-        h("span", { class: "overline" }, `${Number(today().slice(5, 7))}月${Number(today().slice(8))}日(${weekday})`,
-          location.hostname.startsWith("kakeibo-preview.") ? h("span", { class: "pill", style: "margin-left:8px" }, "プレビュー") : null),
-        h("h1", {}, "ホーム")),
+      h("span", { class: "home-date" }, `${Number(today().slice(5, 7))}月${Number(today().slice(8))}日(${weekday})`,
+        location.hostname.startsWith("kakeibo-preview.") ? h("span", { class: "pill", style: "margin-left:8px" }, "プレビュー") : null),
       h("a", { class: "gear", href: "#/accounts", "aria-label": "資産と設定" }, icon(GEAR))),
+    // 引き落としに足りない口座は、ほかの何よりも先に出す
+    b.shortfalls.map((x) => h("a", { class: "alert", href: `#/account/${x.account_id}` },
+      icon(GLYPH.bolt),
+      h("span", { class: "grow" }, h("b", {}, phrase(`${x.name}が${num(x.short)}円不足`)),
+        h("span", {}, x.items.length === 1
+          ? `${dayLabel(x.date)} ${x.items[0].name}の引き落とし ${num(x.due)}`
+          : `${dayLabel(x.items.at(-1).date)}までの引き落とし${x.items.length}件 ${num(x.due)}`)))),
     // 主役は今月末の手元資金の見込み。今の手元に入る予定を足し、出る予定を引いた額
     h("section", { class: "hero-block" },
       h("span", { class: "hero-label" }, `${Number(m.month.slice(5))}月末残高見込み`),
       h("span", { class: `hero${m.projected_liquid < 0 ? " neg" : ""}` }, yenBig(m.projected_liquid)),
       h("div", { class: "stats" },
-        stat("now", "今の残高", num(m.current_liquid)),
-        stat("income", "収入予定", h("span", { class: "inc" }, plus(sum(m.income)))),
-        stat("expenses", "支払予定", minus(sum(m.expenses)))),
-      flowPanel),
-    // 実質残高と純資産を1つの計算グループにまとめ、重複と装飾の残骸をなくす
-    h("section", { class: "block" },
-      h("h2", { class: "block-head" }, h("span", {}, b.non_liquid_total ? "実質残高と純資産" : "実質残高")),
-      h("div", { class: "group ledger-rows" },
-        h("div", { class: "cell" },
-          h("span", { class: "grow" }, h("b", {}, "実質残高"), h("span", { class: "detail" }, "未払いと借入を差し引いた額")),
-          h("b", { class: `amount lg${net < 0 ? " neg" : ""}` }, yen(net))),
-        h("div", { class: "cell" }, h("span", { class: "grow" }, "手元資金"), h("span", { class: "amount" }, num(liquid))),
-        foldRows("カードの未払い", minus(b.card_unpaid), cardDueRows(b.card_dues, dueRow)),
-        b.bnpl_due ? foldRows("後払いの残高", minus(b.bnpl_due),
-          b.loan_dues.filter((x) => x.kind === "bnpl").map((x) => dueRow(x.name, x.date, null, x.amount, `#/account/${x.account_id}`))) : null,
-        b.loan_due ? foldRows("借入の残高", minus(b.loan_due),
-          b.loan_dues.filter((x) => x.kind !== "bnpl").map((x) => dueRow(x.name, x.date, null, x.amount, `#/account/${x.account_id}`))) : null,
-        b.non_liquid_total ? h("div", { class: "cell divider-top" }, h("span", { class: "grow" }, "その他の資産"), h("span", { class: "amount" }, num(b.non_liquid_total))) : null,
-        // その他の資産がなければ純資産は実質残高と同額になるので、重ねて出さない
-        b.non_liquid_total ? h("div", { class: "cell" },
-          h("span", { class: "grow" }, h("b", {}, "純資産")),
-          h("b", { class: `amount${b.net_assets < 0 ? " neg" : ""}` }, num(b.net_assets))) : null)),
+        stat("手元資金", m.current_liquid),
+        stat(low.date ? `最少 ${Number(low.date.slice(5, 7))}月${Number(low.date.slice(8))}日` : "最少 今日", low.balance),
+        stat(`${nextMonth}月末見込み`, next.projected_liquid, "#/plan"))),
+    flow.length ? h("section", { class: "block" },
+      h("h2", { class: "block-head" }, h("span", {}, "入出金の予定"), h("span", { class: "count" }, "予定額と残高")),
+      h("div", { class: "group" }, flowRows(flow, low))) : null,
     todos.length ? h("section", { class: "block" },
       h("h2", { class: "block-head" }, h("span", {}, "確認すること"), h("span", { class: "count" }, `${todos.length}件`)),
-      h("div", { class: "todo-grid" }, todos.map(([href, label, n, glyph, color, cls]) =>
-        // 長い文は2列ぶんの幅に広げ、省略せず全文を出す
-        h("a", { class: `todo${label.length > 18 ? " wide" : ""}`, href }, badge(null, glyph, color), h("span", { class: "todo-label" }, label), h("span", { class: `todo-n${cls ? ` ${cls}` : ""}` }, n))))) : null,
-    // ホームでは口座をまとまりごとの要約行で出し、押すと開ける。並べ替えや追加は「すべて見る」先で行う
+      h("div", { class: "group" }, todos.map(([href, label, n, cls]) =>
+        cell({ href }, h("span", { class: "grow" }, phrase(label)), h("span", { class: `amount${cls ? ` ${cls}` : ""}` }, n))))) : null,
+    // 手元資金から負債を引いて実質残高になる順に並べる。行を押すと中の口座や請求が開く
     h("section", { class: "block" },
-      h("h2", { class: "block-head" }, h("span", {}, "口座・カード"), h("a", { class: "head-link", href: "#/accounts" }, "すべて見る")),
-      h("div", { class: "group" }, assetGroups(b).map(([title, as]) => h("details", { class: "fold" },
-        h("summary", { class: "cell" },
-          h("span", { class: "grow" }, h("span", {}, title), h("span", { class: "detail" }, `${as.length}件`)),
-          h("span", { class: "amount" }, num(groupSum(as)))),
-        h("div", { class: "fold-inner" }, as.map(assetCell)))))),
+      h("h2", { class: "block-head" }, h("span", {}, "資産と負債"), h("a", { class: "head-link", href: "#/accounts" }, "すべて見る")),
+      h("div", { class: "group ledger-rows" },
+        foldRows("手元資金", num(liquid), [accountRows(assetsOf(true))]),
+        foldRows("カードの未払い", minus(b.card_unpaid), cardDueRows(b.card_dues, dueRow)),
+        b.bnpl_due ? foldRows("後払いの残高", minus(b.bnpl_due), loanRows(true)) : null,
+        b.loan_due ? foldRows("借入の残高", minus(b.loan_due), loanRows(false)) : null,
+        h("div", { class: "cell" }, h("span", { class: "grow" }, h("b", {}, "実質残高")),
+          h("b", { class: `amount lg${net < 0 ? " neg" : ""}` }, num(net))),
+        // その他の資産がなければ純資産は実質残高と同額になるので、重ねて出さない
+        b.non_liquid_total ? foldRows("その他の資産", num(b.non_liquid_total), [accountRows(assetsOf(false))]) : null,
+        b.non_liquid_total ? h("div", { class: "cell" }, h("span", { class: "grow" }, h("b", {}, "純資産")),
+          h("b", { class: `amount${b.net_assets < 0 ? " neg" : ""}` }, num(b.net_assets))) : null)),
   ];
+}
+
+/**
+ * 今月と来月の入出金の予定を日付順に並べ、その都度の手元資金を付ける。
+ * 同じ日は入る額を先に数える。low は残高が最も少なくなる日で、今より減らなければ date は null。
+ */
+function cashFlow(m, next) {
+  let balance = m.current_liquid;
+  const low = { date: null, balance, row: null };
+  const items = [...m.income, ...m.expenses, ...next.income, ...next.expenses]
+    .sort((x, y) => x.date.localeCompare(y.date) || y.cash_delta - x.cash_delta);
+  const rows = items.map((item) => ({ item, balance: (balance += item.cash_delta) }));
+  rows.forEach((row, i) => {
+    if (rows[i + 1]?.item.date === row.item.date || row.balance >= low.balance) return;
+    Object.assign(low, { date: row.item.date < today() ? today() : row.item.date, balance: row.balance, row });
+  });
+  return { rows, low };
+}
+
+/** 入出金の予定の行。月ごとに小見出しを付ける */
+function flowRows(rows, low) {
+  return [...Map.groupBy(rows, (r) => r.item.date.slice(0, 7))].flatMap(([month, rs]) => [
+    h("div", { class: "flow-month" }, `${Number(month.slice(5))}月`),
+    rs.map((r) => {
+      const { item } = r, note = pendingNote(item);
+      return cell({ class: `flow${r === low.row ? " low" : ""}`, href: planHref(item) },
+        h("span", { class: "flow-date" }, h("b", {}, Number(item.date.slice(8))), h("span", {}, "日月火水木金土"[new Date(`${item.date}T00:00:00Z`).getUTCDay()])),
+        h("span", { class: "grow" }, h("span", {}, phrase(item.label)), note ? h("span", { class: "detail" }, note) : null),
+        h("span", { class: "flow-amount" },
+          h("b", { class: item.cash_delta > 0 ? "inc" : null }, plus(item.cash_delta)),
+          h("span", { class: r.balance < 0 ? "neg" : null }, r === low.row ? "最少 " : "", num(r.balance))));
+    }),
+  ]);
 }
 
 /** ホームのカードの未払いの内訳。カードごとに直近2回を出し、分割払いの回だけが続く3回目以降は1行に合算する */
