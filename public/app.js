@@ -1906,6 +1906,8 @@ async function calendarView(params) {
 
   const head = h("div", { class: "cal" },
     "日月火水木金土".split("").map((w, i) => h("span", { class: `cal-w${i === 0 ? " sun" : i === 6 ? " sat" : ""}` }, w)));
+  // 100万円以上はマスの幅に入らないので、字を小さくして末尾の桁まで出す
+  const amount = (cls, text) => h("span", { class: `${cls}${text.length > 8 ? " long" : ""}` }, text);
   const grid = h("div", { class: "cal" },
     Array.from({ length: cells }, (_, k) => {
       const i = k - first + 1;
@@ -1924,9 +1926,9 @@ async function calendarView(params) {
         onclick: () => tap(d),
       },
         h("span", { class: "n" }, i),
-        // 入る額と出る額を差し引かずに1行ずつ出す。記録がなければ予定を点線で出す。入るほうは水色
-        t?.income ? h("span", { class: "i" }, plus(t.income)) : pin ? h("span", { class: "p inc" }, plus(pin)) : null,
-        t?.expense ? h("span", { class: "e" }, minus(t.expense)) : pout ? h("span", { class: "p" }, minus(pout)) : null);
+        // 入る額と出る額を差し引かずに1行ずつ出す。記録がなければ予定を灰色に寄せて出す。入るほうは水色
+        t?.income ? amount("i", plus(t.income)) : pin ? amount("p inc", plus(pin)) : null,
+        t?.expense ? amount("e", minus(t.expense)) : pout ? amount("p", minus(pout)) : null);
     }));
 
   const income = Object.values(cal.days).reduce((s, d) => s + d.income, 0);
